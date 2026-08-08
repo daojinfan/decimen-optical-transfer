@@ -22,20 +22,20 @@ export function isSnippet(file: OpticalFile): boolean {
 }
 
 export async function packSnippet(text: string): Promise<PackedOpticalFile> {
-  if (text.trim().length === 0) throw new Error("Paste or type some text before sending.");
+  if (text.trim().length === 0) throw new Error("请先粘贴或输入要发送的文本。");
   const bytes = encoder.encode(text);
   if (bytes.length > MAX_SNIPPET_BYTES) {
-    throw new Error(`Text snippets are limited to ${MAX_SNIPPET_LABEL}.`);
+    throw new Error(`文本大小不能超过 ${MAX_SNIPPET_LABEL}。`);
   }
   return packFile(SNIPPET_FILE_NAME, SNIPPET_MEDIA_TYPE, bytes);
 }
 
 /** Decode an already-unpacked, already-verified snippet container. */
 export function snippetText(file: OpticalFile): string {
-  if (!isSnippet(file)) throw new Error("This stream is not a text snippet.");
+  if (!isSnippet(file)) throw new Error("当前数据流不是文本内容。");
   try {
     return decoder.decode(file.bytes);
   } catch {
-    throw new Error("The recovered snippet is not valid UTF-8.");
+    throw new Error("恢复的文本不是有效的 UTF-8 编码。");
   }
 }

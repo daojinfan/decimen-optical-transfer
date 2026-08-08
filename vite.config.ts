@@ -124,10 +124,9 @@ export default defineConfig(({ mode }) => {
         // We inject our own registration — see rootPwaHead().
         injectRegister: false,
         manifest: {
-          name: "Decimen Optical Transfer",
+          name: "Decimen 光学传输",
           short_name: "Decimen",
-          description:
-            "Send a file or text between two devices with a screen and a camera. No network.",
+          description: "通过屏幕和摄像头在两台设备之间传输文件或文本，无需设备间网络连接。",
           theme_color: "#070a11",
           background_color: "#070a11",
           display: "standalone",

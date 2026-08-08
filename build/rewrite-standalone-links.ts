@@ -26,20 +26,15 @@ export function rewriteStandaloneLinks(page: "send" | "receive"): Plugin {
       // The Send/Receive switcher would be two dead links here; collapse it to
       // the badge naming the one mode this file is.
       from:
-        '<nav class="mode-nav" aria-label="Mode">' +
-        '<a href="../send/">Send</a><a href="../receive/">Receive</a></nav>',
-      to: `<span class="mode-badge">${page === "send" ? "Send" : "Receive"}</span>`,
+        '<nav class="mode-nav" aria-label="模式">' +
+        '<a href="../send/">发送</a><a href="../receive/">接收</a></nav>',
+      to: `<span class="mode-badge">${page === "send" ? "发送" : "接收"}</span>`,
       required: true,
     },
     {
       from: `<a class="brand" href="../">${BRAND_INNER}</a>`,
       to: `<span class="brand">${BRAND_INNER}</span>`,
       required: true,
-    },
-    {
-      from: "Open Receive on the other device.",
-      to: "Open the standalone receiver on the other device.",
-      required: false,
     },
     {
       // A single file has no siblings to load a favicon from, and leaving the

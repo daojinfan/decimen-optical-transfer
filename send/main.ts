@@ -118,9 +118,9 @@ function currentMode(): "file" | "snippet" {
 function updateFilePicker(): void {
   const armed = currentMode() === "file" && selectedFile !== null;
   paneFile.classList.toggle("has-file", armed);
-  filePickerButton.textContent = armed ? "Stop transfer" : "Select File";
+  filePickerButton.textContent = armed ? "停止传输" : "选择文件";
   filePickerLabel.textContent =
-    armed && selectedFile ? `Selected file: ${selectedFile.name}` : `Any file · up to ${MAX_FILE_LABEL}`;
+    armed && selectedFile ? `已选择：${selectedFile.name}` : `任意文件 · 最大 ${MAX_FILE_LABEL}`;
 }
 
 /** Tear the stream down and disarm the picker. The input is cleared so the
@@ -134,7 +134,7 @@ function stopTransfer(): void {
   showStreamPanels(false);
   cfgFile.value = "";
   updateFilePicker();
-  setStatus("Choose a file to begin");
+  setStatus("请选择文件以开始");
 }
 
 /** Tap the code to fill the screen with it — a bigger physical code lets the
@@ -176,7 +176,7 @@ function applyMode(): void {
     paneFile.hidden = true;
     paneSnippet.hidden = true;
     paneDemo.hidden = false;
-    setStatus("Choose a demo payload to begin");
+    setStatus("请选择演示内容以开始");
     return;
   }
 
@@ -185,8 +185,8 @@ function applyMode(): void {
   paneFile.hidden = mode !== "file";
   paneSnippet.hidden = mode !== "snippet";
   // The heading used to say "Send a file" even with Text snippet selected.
-  toolTitle.textContent = mode === "snippet" ? "Send text" : "Send a file";
-  setStatus(mode === "snippet" ? "Paste or type some text to begin" : "Choose a file to begin");
+  toolTitle.textContent = mode === "snippet" ? "发送文本" : "发送文件";
+  setStatus(mode === "snippet" ? "请粘贴或输入文本以开始" : "请选择文件以开始");
   updateFilePicker();
   // A file left in the picker survives the switch, so re-arm it rather than
   // leaving a filename on screen next to "choose a file to begin".
@@ -227,9 +227,9 @@ async function startSelection(
 
 /** Demo payloads ship in public/, so they sit at the site root beside /send/. */
 async function selectDemo(fileName: string): Promise<void> {
-  await startSelection(`loading ${fileName}…`, async () => {
+  await startSelection(`正在加载 ${fileName}...`, async () => {
     const response = await fetch(`../${fileName}`);
-    if (!response.ok) throw new Error(`could not load ${fileName} (${response.status})`);
+    if (!response.ok) throw new Error(`无法加载 ${fileName}（${response.status}）`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     return { name: fileName, size: bytes.length, packed: await packFile(fileName, "image/png", bytes) };
   });
@@ -238,16 +238,16 @@ async function selectDemo(fileName: string): Promise<void> {
 async function selectFile(): Promise<void> {
   const file = cfgFile.files?.[0];
   if (!file) return;
-  await startSelection(`preparing ${file.name}…`, async () => {
+  await startSelection(`正在准备 ${file.name}...`, async () => {
     // Checked here, off File.size, rather than after reading the bytes: a file
     // well past the limit should be refused instantly instead of after the
     // browser has spent time and memory materialising it. Name the actual size —
     // "too large" without a number leaves you guessing by how much.
     if (file.size === 0) {
-      throw new Error(`${file.name} is empty — there is nothing to send.`);
+      throw new Error(`${file.name} 是空文件，没有可发送的内容。`);
     }
     if (file.size > MAX_FILE_BYTES) {
-      throw new Error(`${file.name} is ${formatBytes(file.size)}, over the ${MAX_FILE_LABEL} limit.`);
+      throw new Error(`${file.name} 的大小为 ${formatBytes(file.size)}，超过 ${MAX_FILE_LABEL} 限制。`);
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     return { name: file.name, size: file.size, packed: await packFile(file.name, file.type, bytes) };
@@ -256,9 +256,9 @@ async function selectFile(): Promise<void> {
 }
 
 async function selectSnippet(): Promise<void> {
-  await startSelection("preparing text snippet…", async () => {
+  await startSelection("正在准备文本...", async () => {
     const packed = await packSnippet(snippetText.value);
-    return { name: "Text snippet", size: packed.originalSize, packed };
+    return { name: "文本", size: packed.originalSize, packed };
   });
 }
 
@@ -267,12 +267,12 @@ async function main() {
   // counts UTF-16 units and the real check counts UTF-8 bytes, which are never
   // fewer — so this is a loose guard and packSnippet() remains authoritative.
   snippetText.maxLength = MAX_SNIPPET_BYTES;
-  snippetLabel.textContent = `Text to send · up to ${MAX_SNIPPET_LABEL}`;
+  snippetLabel.textContent = `要发送的文本 · 最大 ${MAX_SNIPPET_LABEL}`;
 
   document.querySelector('.mode-nav a[href="../send/"]')?.setAttribute("aria-current", "page");
   if (DEMO) {
     const current = document.querySelector('.mode-nav a[href="../send/"]');
-    if (current) current.textContent = "Demo";
+    if (current) current.textContent = "演示";
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-demo]")) {
       button.addEventListener("click", () => void selectDemo(button.dataset.demo!));
     }
@@ -315,7 +315,7 @@ async function startStream(revealStage = false) {
   showStreamPanels(false);
   if (!selectedFile) {
     setStatus(
-      currentMode() === "snippet" ? "Paste or type some text to begin" : "Choose a file to begin",
+      currentMode() === "snippet" ? "请粘贴或输入文本以开始" : "请选择文件以开始",
     );
     return;
   }
@@ -336,11 +336,10 @@ async function startStream(revealStage = false) {
     const suggestion =
       smallestSufficientFrameSize(payload.length, offered) ?? minimumFrameBytes(payload.length);
     showError(
-      `${formatBytes(payload.length)} needs ` +
-        `${sourceBlockCount(payload.length, frameBytes).toLocaleString()} blocks at ` +
-        `${frameBytes} bytes per frame, and a frame can only number ` +
-        `${MAX_SOURCE_BLOCKS.toLocaleString()} of them. ` +
-        `Raise bytes / frame to ${suggestion} or more.`,
+      `${formatBytes(payload.length)} 的载荷在每帧 ${frameBytes} 字节时需要 ` +
+        `${sourceBlockCount(payload.length, frameBytes).toLocaleString()} 个数据块，` +
+        `但单条流最多只能编号 ${MAX_SOURCE_BLOCKS.toLocaleString()} 个数据块。` +
+        `请将每帧字节数提高到 ${suggestion} 或更高。`,
     );
     return;
   }
@@ -415,22 +414,22 @@ async function startStream(revealStage = false) {
       if (revealStage) scrollStageIntoView();
       // The stream's parameters live at the bottom of Transfer settings, next
       // to the knobs that produced them; the status line stays for prose.
-      spec("spec-fps").textContent = `${txFps} fps`;
-      spec("spec-frame").textContent = `${frameBytes} bytes`;
+      spec("spec-fps").textContent = `${txFps} 帧/秒`;
+      spec("spec-frame").textContent = `${frameBytes} 字节`;
       spec("spec-qr").textContent = `V${version} · ECC ${ecc}`;
       spec("spec-payload").textContent = `${name} · ${formatBytes(fileSize)}`;
       spec("spec-compression").textContent =
-        compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "none";
+        compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "无";
       spec("spec-k").textContent = `K = ${encoder.k}`;
       showStreamPanels(true);
       // The tail of the status line is the door to the share dialog. Built by
       // hand because setStatus is textContent-only — and the next setStatus
       // wiping the button out is exactly right.
-      setStatus(`Streaming ${name} — `);
+      setStatus(`正在发送 ${name} - `);
       const share = document.createElement("button");
       share.type = "button";
       share.className = "text-button";
-      share.textContent = "Share receiver link";
+      share.textContent = "分享接收端链接";
       share.addEventListener("click", openShareDialog);
       specs.append(share);
     }
