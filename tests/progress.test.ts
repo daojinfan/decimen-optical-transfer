@@ -75,7 +75,7 @@ test("decoded blocks can advance progress and completion caps at 99%", () => {
 });
 
 test("durations stay compact and readable", () => {
-  assert.equal(formatDuration(12.1), "13s");
-  assert.equal(formatDuration(75.1), "1m 16s");
-  assert.equal(formatDuration(3_661), "1h 1m");
+  assert.equal(formatDuration(12.1), "13 秒");
+  assert.equal(formatDuration(75.1), "1 分 16 秒");
+  assert.equal(formatDuration(3_661), "1 小时 1 分");
 });

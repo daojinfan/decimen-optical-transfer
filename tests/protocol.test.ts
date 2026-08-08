@@ -50,11 +50,11 @@ test("gzip output length is bounded by the declared original size", async () => 
   const malformed = packed.container.slice();
   new DataView(malformed.buffer).setUint32(9, source.length + 1, true);
 
-  await assert.rejects(unpackFile(malformed), /gzip payload length/);
+  await assert.rejects(unpackFile(malformed), /gzip 载荷长度/);
 });
 
 test("malformed optical containers are rejected", async () => {
-  await assert.rejects(unpackFile(new Uint8Array(49)), /header is invalid/);
+  await assert.rejects(unpackFile(new Uint8Array(49)), /文件头无效/);
 });
 
 test("the receiver sanitises the filename rather than trusting the sender", async () => {

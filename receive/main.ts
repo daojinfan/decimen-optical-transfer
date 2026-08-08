@@ -95,10 +95,10 @@ const { setStatus, showError } = statusLine(stats);
 // built here rather than in the HTML so its numbers stay tied to the shared
 // send-settings constants the sender's controls are rendered from.
 for (const line of [
-  `On the sender, open Transfer settings and drop bytes / frame to ${NO_SIGNAL_HINT_FRAME_BYTES}.`,
-  `Still nothing? Drop the sender's tx fps to ${NO_SIGNAL_HINT_TX_FPS} as well.`,
-  "Fill this camera's view with the code, and prop the phone against something — autofocus hunting from hand tremor is the usual culprit.",
-  "Turn the sending screen's brightness all the way up.",
+  `在发送端打开“传输设置”，将“每帧字节数”降至 ${NO_SIGNAL_HINT_FRAME_BYTES}。`,
+  `如果仍无法识别，再将发送端的“发送帧率”降至 ${NO_SIGNAL_HINT_TX_FPS}。`,
+  "让二维码尽量填满摄像头画面，并固定手机；手持抖动导致的自动对焦变化通常是主要原因。",
+  "将发送端屏幕亮度调到最高。",
 ]) {
   const item = document.createElement("li");
   item.textContent = line;
@@ -139,7 +139,7 @@ function restartButton(label: string): HTMLButtonElement {
 function offerRetry(message: string) {
   startBtn.disabled = false;
   startBtn.style.display = "";
-  startBtn.textContent = "Start camera";
+  startBtn.textContent = "启动摄像头";
   preview.style.display = "none";
   metricsEl.style.display = "none";
   if (diagnosticsEl) diagnosticsEl.style.display = "none";
@@ -151,8 +151,7 @@ async function start() {
     // On insecure origins the API doesn't exist AT ALL — this is the plain-
     // http-over-LAN case. localhost is exempt; other hosts need https.
     showError(
-      "camera needs a secure context — this page must be served over https to " +
-        "use the camera from another device. `npm run dev` already is.",
+      "摄像头需要安全上下文。请通过 HTTPS 提供此页面；`npm run dev` 已默认启用 HTTPS。",
     );
     return;
   }
@@ -161,7 +160,7 @@ async function start() {
   // Nothing on the page changes until the camera is actually running: the
   // error paths below all have to leave a usable Start button behind.
   startBtn.disabled = true;
-  startBtn.textContent = "Starting…";
+  startBtn.textContent = "正在启动...";
   const base: MediaTrackConstraints = {
     facingMode: "environment",
     width: { ideal: captureWidth },
@@ -183,8 +182,8 @@ async function start() {
     const denied = err instanceof DOMException && err.name === "NotAllowedError";
     offerRetry(
       denied
-        ? "camera permission denied — allow it, then tap Start camera again."
-        : `camera: ${err instanceof Error ? err.message : String(err)}`,
+        ? "摄像头权限被拒绝。请允许访问后，再次点击“启动摄像头”。"
+        : `摄像头：${err instanceof Error ? err.message : String(err)}`,
     );
     return;
   }
@@ -198,7 +197,7 @@ async function start() {
   await video.play().catch(() => undefined);
   const settings = stream.getVideoTracks()[0]?.getSettings();
   setStatus(
-    `camera ${settings?.width}×${settings?.height}@${settings?.frameRate} — searching for a stream…`,
+    `摄像头 ${settings?.width}×${settings?.height}@${settings?.frameRate} - 正在搜索数据流...`,
   );
 
   pool.resize(Number(cfgWorkers.value));
@@ -226,10 +225,10 @@ function reportCameraSettings() {
   const s = track.getSettings();
   const askedFps = Number(cfgCapFps.value);
   const gotFps = Math.round(s.frameRate ?? 0);
-  const fpsNote = gotFps && gotFps !== askedFps ? ` (asked ${askedFps})` : "";
+  const fpsNote = gotFps && gotFps !== askedFps ? `（请求 ${askedFps}）` : "";
   cameraActual.textContent =
-    `camera ${s.width}×${s.height} @ ${gotFps} fps${fpsNote} · ${pool.size} decode ` +
-    `worker${pool.size === 1 ? "" : "s"} · changes apply live`;
+    `摄像头 ${s.width}×${s.height} @ ${gotFps} 帧/秒${fpsNote} · ` +
+    `${pool.size} 个解码线程 · 设置已实时应用`;
 }
 
 /** Use what this camera can actually do, probed rather than UA-sniffed.
@@ -266,7 +265,7 @@ async function applyReceiveSettings() {
   } catch {
     // Some devices (notably iOS) refuse a live reconfigure. Keep the stream we
     // have rather than tearing down a transfer in progress.
-    cameraActual.textContent = "this camera refused a live change — restart to apply";
+    cameraActual.textContent = "当前摄像头不支持实时修改，请重新启动后应用";
     return;
   }
   reportCameraSettings();
@@ -350,15 +349,15 @@ function updateProgressEstimate() {
   bar.style.width = `${percent.toFixed(1)}%`;
   progressEl.setAttribute("aria-valuenow", String(Math.floor(percent)));
   progressLabel.textContent =
-    `${shownPercent}% · ${decoder.solvedCount}/${decoder.k} blocks`;
+    `${shownPercent}% · ${decoder.solvedCount}/${decoder.k} 个数据块`;
   // Held back for the first few frames — a two-frame sample reads wildly wrong.
   const rate = decoder.framesNew >= 4 ? ` · ${goodputKbs(elapsed).toFixed(1)} KB/s` : "";
   etaLabel.textContent =
     (estimate.etaSeconds === undefined
       ? estimate.phase === "decoding"
-        ? `${decoder.framesNew} frames · decoding`
-        : "Estimating time…"
-      : `About ${formatDuration(estimate.etaSeconds)} · ${decoder.framesNew} frames`) + rate;
+        ? `${decoder.framesNew} 帧 · 正在解码`
+        : "正在估算时间..."
+      : `约 ${formatDuration(estimate.etaSeconds)} · ${decoder.framesNew} 帧`) + rate;
 }
 
 /** Payload KB/s, discounting the frames the fountain spends on overhead. That
@@ -391,30 +390,30 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
   // The metrics stay, frozen at their last tick — but "Live" is no longer
   // true, so the panel relabels itself as the record of the run it now is.
   const diagnosticsLabel = diagnosticsEl?.querySelector("summary");
-  if (diagnosticsLabel) diagnosticsLabel.textContent = "Transfer summary";
+  if (diagnosticsLabel) diagnosticsLabel.textContent = "传输摘要";
   bar.style.width = "100%";
   progressEl.setAttribute("aria-valuenow", "100");
-  etaLabel.textContent = `${formatDuration(seconds)} total`;
+  etaLabel.textContent = `总计 ${formatDuration(seconds)}`;
   try {
-    if (!hashOk) throw new Error("The optical stream checksum did not match.");
+    if (!hashOk) throw new Error("光学数据流校验值不匹配。");
     const file = await unpackFile(container);
-    if (!(await verifyFile(file))) throw new Error("The recovered file failed SHA-256 verification.");
+    if (!(await verifyFile(file))) throw new Error("恢复的文件未通过 SHA-256 校验。");
 
     // The container carries its own media type, so the receiver never has to be
     // told in advance whether a file or a text snippet is coming.
     const rate = (container.length / 1024 / seconds).toFixed(1);
-    const gzipNote = file.compression === "gzip" ? "gzip decompressed · " : "";
+    const gzipNote = file.compression === "gzip" ? "已解压 gzip · " : "";
     if (isSnippet(file)) {
-      progressLabel.textContent = "100% · text recovered";
+      progressLabel.textContent = "100% · 文本已恢复";
       setStatus("");
       showSnippet(
         snippetText(file),
-        `text in ${seconds.toFixed(1)} s · ${rate} KB/s · ${gzipNote}SHA-256 verified ✓`,
+        `文本 · ${seconds.toFixed(1)} 秒 · ${rate} KB/s · ${gzipNote}SHA-256 校验通过 ✓`,
       );
       return;
     }
 
-    progressLabel.textContent = "100% · file recovered";
+    progressLabel.textContent = "100% · 文件已恢复";
     const kb = Math.round(file.bytes.length / 1024);
     // The run's numbers belong under the heading, not up in the camera status
     // line — which is done for good and goes quiet.
@@ -422,16 +421,16 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
     const summary = document.createElement("p");
     summary.className = "hint";
     summary.textContent =
-      `${kb} KB in ${seconds.toFixed(1)} s · ${rate} KB/s · ${gzipNote}SHA-256 verified ✓`;
+      `${kb} KB · ${seconds.toFixed(1)} 秒 · ${rate} KB/s · ${gzipNote}SHA-256 校验通过 ✓`;
     const heading = document.createElement("div");
     heading.className = "done";
-    heading.textContent = "Transfer Complete!";
+    heading.textContent = "传输完成";
     const url = URL.createObjectURL(new Blob([file.bytes as BlobPart], { type: file.type }));
     const download = document.createElement("a");
     download.className = "download";
     download.href = url;
     download.download = file.name;
-    download.textContent = `Save ${file.name}`;
+    download.textContent = `保存 ${file.name}`;
     // Reading order of the finished page: heading, the run's numbers, the
     // thing that arrived, Save under it, "Receive another file", and the
     // Transfer summary panel last in its natural spot after #result.
@@ -439,7 +438,7 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
     if (file.type.startsWith("image/")) {
       const image = document.createElement("img");
       image.className = "received";
-      image.alt = `Received file preview: ${file.name}`;
+      image.alt = `已接收文件预览：${file.name}`;
       image.src = url;
       result.append(image);
     } else if (file.type.startsWith("video/") || file.type.startsWith("audio/")) {
@@ -447,7 +446,7 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
       player.className = "received";
       player.controls = true;
       player.preload = "metadata";
-      player.setAttribute("aria-label", `Received file: ${file.name}`);
+      player.setAttribute("aria-label", `已接收文件：${file.name}`);
       // Inline, and never autoplay — the user taps play (which is also the
       // gesture that lets it start with sound).
       if (player instanceof HTMLVideoElement) player.playsInline = true;
@@ -466,7 +465,7 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
     actions.append(download);
     const endActions = document.createElement("div");
     endActions.className = "note-actions";
-    endActions.append(restartButton("Receive another file"));
+    endActions.append(restartButton("继续接收文件"));
     // The received bytes sit in the Cache API so the media player can range
     // over them (see servableMediaUrl) — which means they outlive the page.
     // Offer the scrub right where the transfer ends.
@@ -477,17 +476,17 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
     // live receiver is a reload. Offer it: a failed checksum used to leave the
     // page dead with nothing but an error string on it.
     bar.classList.add("error");
-    etaLabel.textContent = "Transfer failed";
+    etaLabel.textContent = "传输失败";
     showError(error instanceof Error ? error.message : String(error));
     const heading = document.createElement("div");
     heading.className = "failed";
-    heading.textContent = "Transfer failed";
+    heading.textContent = "传输失败";
     const detail = document.createElement("p");
     detail.className = "received-note";
     detail.textContent =
-      "Nothing usable came out of that stream. Restart the sender, then scan it again — " +
-      "a partial transfer costs nothing but the time.";
-    result.replaceChildren(heading, detail, restartButton("Try again"));
+      "未能从该数据流恢复出可用内容。请重新启动发送端，然后再次扫描；" +
+      "未完成的传输只会损失本次等待时间。";
+    result.replaceChildren(heading, detail, restartButton("重试"));
   }
 }
 
@@ -499,15 +498,15 @@ function clearCacheButton(): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "secondary-button";
-  button.textContent = "Clear Decimen cache";
+  button.textContent = "清除 Decimen 缓存";
   button.addEventListener("click", () => {
     button.disabled = true;
     caches.delete("received-media").then(
       () => {
-        button.textContent = "Cache cleared";
+        button.textContent = "缓存已清除";
       },
       () => {
-        button.textContent = "Clear failed — try again";
+        button.textContent = "清除失败，请重试";
         button.disabled = false;
       },
     );
@@ -568,7 +567,7 @@ function showNoSignalHint() {
 function showSnippet(text: string, summaryLine: string) {
   const heading = document.createElement("div");
   heading.className = "done";
-  heading.textContent = "Text received";
+  heading.textContent = "已接收文本";
 
   const summary = document.createElement("p");
   summary.className = "hint";
@@ -583,17 +582,17 @@ function showSnippet(text: string, summaryLine: string) {
   const copy = document.createElement("button");
   copy.type = "button";
   copy.className = "text-button";
-  copy.textContent = "Copy";
+  copy.textContent = "复制";
   copy.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(text);
-      copy.textContent = "Copied";
-      setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+      copy.textContent = "已复制";
+      setTimeout(() => { copy.textContent = "复制"; }, 1500);
     } catch {
-      copy.textContent = "Copy failed";
+      copy.textContent = "复制失败";
     }
   });
-  actions.append(copy, restartButton("Receive another file"));
+  actions.append(copy, restartButton("继续接收文件"));
 
   result.replaceChildren(heading, summary, body, actions);
 }
@@ -614,7 +613,7 @@ function updateStats() {
   const elapsed = (now - startTs) / 1000;
   updateProgressEstimate();
   metric("m-rate").textContent = `${goodputKbs(elapsed).toFixed(1)} KB/s`;
-  metric("m-time").textContent = `${elapsed.toFixed(0)} s`;
+  metric("m-time").textContent = `${elapsed.toFixed(0)} 秒`;
   metric("m-frames").textContent = `${decoder.framesNew}/${decoder.framesDup}`;
   metric("m-k").textContent = String(decoder.k);
   metric("m-block").textContent = `${decoder.blockLen} B`;

@@ -21,14 +21,14 @@ export function wireShareDialog(): () => void {
   copyBtn.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(urlInput.value);
-      copyBtn.textContent = "Copied";
+      copyBtn.textContent = "已复制";
     } catch {
       // Leave the text selected so a manual copy is one keystroke away.
       urlInput.select();
-      copyBtn.textContent = "Copy failed";
+      copyBtn.textContent = "复制失败";
     }
     setTimeout(() => {
-      copyBtn.textContent = "Copy";
+      copyBtn.textContent = "复制";
     }, 1500);
   });
 

@@ -26,24 +26,24 @@ test("the receiver tells a snippet apart from an ordinary file", async () => {
   );
 
   assert.equal(isSnippet(file), false);
-  assert.throws(() => snippetText(file), /not a text snippet/);
+  assert.throws(() => snippetText(file), /不是文本内容/);
 });
 
 test("empty snippets are rejected", async () => {
-  await assert.rejects(() => packSnippet("  \n\t "), /Paste or type some text/);
+  await assert.rejects(() => packSnippet("  \n\t "), /粘贴或输入/);
 });
 
 test("snippets are capped, and the cap is measured in UTF-8 bytes", async () => {
   await assert.rejects(
     () => packSnippet("x".repeat(MAX_SNIPPET_BYTES + 1)),
-    new RegExp(`limited to ${MAX_SNIPPET_LABEL}`),
+    new RegExp(`不能超过 ${MAX_SNIPPET_LABEL}`),
   );
 
   // "あ" is one UTF-16 unit but three UTF-8 bytes, so a string well under the
   // cap by .length is still over it on the wire.
   await assert.rejects(
     () => packSnippet("あ".repeat(Math.ceil(MAX_SNIPPET_BYTES / 3) + 1)),
-    new RegExp(`limited to ${MAX_SNIPPET_LABEL}`),
+    new RegExp(`不能超过 ${MAX_SNIPPET_LABEL}`),
   );
 });
 

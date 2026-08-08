@@ -82,7 +82,7 @@ async function gunzipAsync(bytes: Uint8Array, maxBytes: number): Promise<Uint8Ar
     total += value.length;
     if (total > maxBytes) {
       await reader.cancel();
-      throw new Error("The recovered file expands past its declared length.");
+      throw new Error("恢复的文件解压后超过声明的长度。");
     }
     chunks.push(value);
   }
@@ -166,15 +166,15 @@ export async function packFile(
   type: string,
   bytes: Uint8Array,
 ): Promise<PackedOpticalFile> {
-  if (bytes.length === 0) throw new Error("Choose a non-empty file.");
+  if (bytes.length === 0) throw new Error("请选择非空文件。");
   if (bytes.length > MAX_FILE_BYTES) {
-    throw new Error(`Files are limited to ${MAX_FILE_LABEL} in this browser build.`);
+    throw new Error(`当前浏览器版本最多支持 ${MAX_FILE_LABEL} 的文件。`);
   }
 
   const nameBytes = textEncoder.encode(safeFileName(name));
   const typeBytes = textEncoder.encode(type || "application/octet-stream");
   if (nameBytes.length > 0xffff || typeBytes.length > 0xffff) {
-    throw new Error("The file name or media type is too long.");
+    throw new Error("文件名或媒体类型过长。");
   }
 
   // Too small to be worth a gzip header, or a format gzip cannot help with.
@@ -209,14 +209,14 @@ export async function packFile(
 }
 
 export async function unpackFile(container: Uint8Array): Promise<OpticalFile> {
-  if (container.length < FILE_HEADER_LEN) throw new Error("The recovered file header is incomplete.");
+  if (container.length < FILE_HEADER_LEN) throw new Error("恢复的文件头不完整。");
   for (let i = 0; i < FILE_MAGIC.length; i++) {
-    if (container[i] !== FILE_MAGIC[i]) throw new Error("The recovered file header is invalid.");
+    if (container[i] !== FILE_MAGIC[i]) throw new Error("恢复的文件头无效。");
   }
 
   const view = new DataView(container.buffer, container.byteOffset, container.byteLength);
   const compressionByte = view.getUint8(4);
-  if (compressionByte > 1) throw new Error("The recovered file uses unsupported compression.");
+  if (compressionByte > 1) throw new Error("恢复的文件使用了不支持的压缩方式。");
   const compression: CompressionMode = compressionByte === 1 ? "gzip" : "none";
   const nameLength = view.getUint16(5, true);
   const typeLength = view.getUint16(7, true);
@@ -230,24 +230,24 @@ export async function unpackFile(container: Uint8Array): Promise<OpticalFile> {
     transmittedLength > MAX_FILE_BYTES ||
     dataOffset + transmittedLength !== container.length
   ) {
-    throw new Error("The recovered file length does not match its header.");
+    throw new Error("恢复的文件长度与文件头不一致。");
   }
 
   const transmitted = container.slice(dataOffset);
   if (compression === "gzip") {
-    if (transmitted.length < 18) throw new Error("The recovered gzip payload is incomplete.");
+    if (transmitted.length < 18) throw new Error("恢复的 gzip 载荷不完整。");
     const trailer = new DataView(
       transmitted.buffer,
       transmitted.byteOffset + transmitted.byteLength - 4,
       4,
     );
     if (trailer.getUint32(0, true) !== fileLength) {
-      throw new Error("The gzip payload length does not match its file header.");
+      throw new Error("gzip 载荷长度与文件头不一致。");
     }
   }
   const bytes = compression === "gzip" ? await gunzipAsync(transmitted, fileLength) : transmitted;
   if (bytes.length !== fileLength) {
-    throw new Error("The decompressed file length does not match its header.");
+    throw new Error("解压后的文件长度与文件头不一致。");
   }
 
   return {

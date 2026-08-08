@@ -82,11 +82,11 @@ export function estimateTransferProgress(
 
 export function formatDuration(seconds: number): string {
   const rounded = Math.max(1, Math.ceil(seconds));
-  if (rounded < 60) return `${rounded}s`;
+  if (rounded < 60) return `${rounded} 秒`;
   const minutes = Math.floor(rounded / 60);
   const remainder = rounded % 60;
-  if (minutes < 60) return remainder === 0 ? `${minutes}m` : `${minutes}m ${remainder}s`;
+  if (minutes < 60) return remainder === 0 ? `${minutes} 分` : `${minutes} 分 ${remainder} 秒`;
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
-  return remainingMinutes === 0 ? `${hours}h` : `${hours}h ${remainingMinutes}m`;
+  return remainingMinutes === 0 ? `${hours} 小时` : `${hours} 小时 ${remainingMinutes} 分`;
 }
