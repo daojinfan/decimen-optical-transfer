@@ -40,9 +40,9 @@ jobs:
           fi
           bytes=$(stat -c%s "${chunks[0]}")
           echo "receive chunk: ${chunks[0]} — $bytes bytes"
-          # Calibration and adaptive multi-QR add legitimate receiver logic,
+          # Calibration, adaptive multi-QR, and raster recovery add legitimate receiver logic,
           # while an accidentally inlined ZXing WASM would still be ~940 KB.
-          test "$bytes" -lt 25000
+          test "$bytes" -lt 35000
 
       # rootPwaHead() in build/root-pwa-head.ts already asserts this at build
       # time, but only against the HTML it rewrote. This checks the files on disk
