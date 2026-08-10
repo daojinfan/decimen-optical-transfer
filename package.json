@@ -14,6 +14,7 @@
     "build:all": "npm run build && npm run build:standalone",
     "preview": "vite preview",
     "icons": "node --import tsx build/make-icons.ts",
+    "experiment:four-qr": "node --import tsx experiments/four-qr-zxing.ts",
     "test": "node --import tsx --test tests/*.test.ts"
   },
   "devDependencies": {
