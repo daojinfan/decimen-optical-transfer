@@ -1,6 +1,7 @@
 import { RASTER_GRID_MODULES } from "../shared/raster-profile";
 import {
   RASTER_QR_QUIET_ZONE_MODULES,
+  type BootstrapQrRasterBounds,
   type RasterQuadrilateral,
 } from "../shared/raster-sampler";
 
@@ -103,16 +104,22 @@ void main() {
 export function buildRasterWarpTransform(
   quadrilateral: RasterQuadrilateral,
   targetSize: RasterWebGlTargetSize | number = RASTER_GRID_MODULES,
+  sourceBounds: Pick<BootstrapQrRasterBounds, "min" | "max"> = {
+    min: RASTER_QR_QUIET_ZONE_MODULES,
+    max: RASTER_GRID_MODULES - RASTER_QR_QUIET_ZONE_MODULES,
+  },
 ): RasterWarpTransform {
   const target = normalizeTargetSize(targetSize);
-  const insetX = target.width * RASTER_QR_QUIET_ZONE_MODULES / RASTER_GRID_MODULES;
-  const insetY = target.height * RASTER_QR_QUIET_ZONE_MODULES / RASTER_GRID_MODULES;
+  const minX = target.width * sourceBounds.min / RASTER_GRID_MODULES;
+  const minY = target.height * sourceBounds.min / RASTER_GRID_MODULES;
+  const maxX = target.width * sourceBounds.max / RASTER_GRID_MODULES;
+  const maxY = target.height * sourceBounds.max / RASTER_GRID_MODULES;
   return createProjectiveTransform(
     [
-      { x: insetX, y: insetY },
-      { x: target.width - insetX, y: insetY },
-      { x: insetX, y: target.height - insetY },
-      { x: target.width - insetX, y: target.height - insetY },
+      { x: minX, y: minY },
+      { x: maxX, y: minY },
+      { x: minX, y: maxY },
+      { x: maxX, y: maxY },
     ],
     [
       quadrilateral.topLeft,
@@ -199,6 +206,7 @@ export class RasterWebGlSampler {
     source: TexImageSource,
     quadrilateral: RasterQuadrilateral,
     targetSize: RasterWebGlTargetSize | number = RASTER_GRID_MODULES,
+    sourceBounds?: Pick<BootstrapQrRasterBounds, "min" | "max">,
   ): RasterWebGlResult {
     this.assertReady();
     const gl = this.gl;
@@ -212,7 +220,7 @@ export class RasterWebGlSampler {
       target.width > maxTextureSize || target.height > maxTextureSize
     ) throw new RangeError(`Raster WebGL texture exceeds MAX_TEXTURE_SIZE (${maxTextureSize}).`);
 
-    const transform = buildRasterWarpTransform(quadrilateral, target);
+    const transform = buildRasterWarpTransform(quadrilateral, target, sourceBounds);
     const matrix = transform.matrix;
     this.ensureOutput(target.width, target.height);
     const startedUpload = now();

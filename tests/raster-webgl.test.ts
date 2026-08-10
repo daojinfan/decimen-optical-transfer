@@ -8,8 +8,11 @@ import {
 } from "../receive/raster-webgl.ts";
 import {
   buildRasterHomography,
+  buildRasterHomographyFromBounds,
+  bootstrapQrRasterBounds,
   type RasterQuadrilateral,
 } from "../shared/raster-sampler.ts";
+import { RASTER_BOOTSTRAP_QR_MODULES } from "../shared/raster-bootstrap-display.ts";
 
 const keystone: RasterQuadrilateral = {
   topLeft: { x: 24, y: 20 },
@@ -30,6 +33,18 @@ test("WebGL warp transform matches the TypeScript raster homography", () => {
       close(actual.x, expected.x);
       close(actual.y, expected.y);
     }
+  }
+});
+
+test("WebGL bootstrap warp uses the scaled QR black-symbol bounds", () => {
+  const bounds = bootstrapQrRasterBounds(RASTER_BOOTSTRAP_QR_MODULES);
+  const cpu = buildRasterHomographyFromBounds(keystone, bounds);
+  const gpu = buildRasterWarpTransform(keystone, 304, bounds);
+  for (const [x, y] of [[0.5, 0.5], [42, 42], [152, 152], [262, 262], [303.5, 303.5]]) {
+    const actual = gpu.map(x, y);
+    const expected = cpu.map(x, y);
+    close(actual.x, expected.x);
+    close(actual.y, expected.y);
   }
 });
 

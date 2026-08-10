@@ -47,8 +47,8 @@ test("raster sender exposes the 24 selectable combinations with the v2 default",
   const html = readFileSync(new URL("../send/index.html", import.meta.url), "utf8");
   assert.match(html, /id="cfg-raster-fps"/);
   assert.match(html, /id="cfg-raster-bytes"/);
-  assert.match(html, /value="24" selected/);
-  assert.match(html, /value="1465" selected/);
+  assert.match(html, /value="30" selected/);
+  assert.match(html, /value="1975" selected/);
   assert.doesNotMatch(html, />H[12][^<]*</);
   assert.equal(RASTER_FPS_OPTIONS.length * RASTER_BLOCK_LENGTH_OPTIONS.length, 24);
   for (const fps of RASTER_FPS_OPTIONS) {

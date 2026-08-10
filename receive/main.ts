@@ -348,7 +348,10 @@ function captureFrame() {
   const rasterRoute = rasterClient?.routeFrame(now, calibration.isRunning) ?? "qr";
   if (rasterRoute === "drop") return;
   if (rasterRoute === "raster") {
-    rasterClient!.submit(grabFullFrame(vw, vh), frameId++);
+    const id = frameId++;
+    if (!rasterClient!.submitSource(video, id)) {
+      rasterClient!.submit(grabFullFrame(vw, vh), id);
+    }
     return;
   }
 
@@ -830,6 +833,7 @@ function updateStats() {
   const raster = rasterClient?.diagnostics;
   const rates = raster?.rates;
   metric("m-raster-profile").textContent = raster?.configLabel ?? "—";
+  metric("m-raster-path").textContent = raster?.samplingPath ?? "—";
   metric("m-raster-unique").textContent = rates?.uniqueRasterFps.toFixed(1) ?? "—";
   metric("m-raster-packets").textContent = rates?.lanePacketsPerSecond.toFixed(1) ?? "—";
   metric("m-raster-full").textContent = rates?.completeFramesPerSecond.toFixed(1) ?? "—";

@@ -1,15 +1,22 @@
 import type { RasterBootstrap } from "../shared/raster-bootstrap";
 import { RasterLockController, type RasterFailureKind } from "../shared/raster-lock";
 import type { RasterQuadrilateral } from "../shared/raster-sampler";
+import { bootstrapQrRasterBounds } from "../shared/raster-sampler";
+import { RASTER_BOOTSTRAP_QR_MODULES } from "../shared/raster-bootstrap-display";
 import { RollingRasterMetrics, type RasterMetricSnapshot } from "../shared/raster-metrics";
 import { createRasterWorker } from "./raster-worker-factory";
 import { parseRasterPackets, type ParsedRasterPacket } from "./raster-receive";
 import type {
   RasterWorkerFrameJob,
+  RasterWorkerGrayJob,
   RasterWorkerFrameResult,
   RasterWorkerConfig,
   RasterWorkerLockJob,
 } from "./raster-worker";
+import {
+  RasterWebGlSampler,
+  type RasterWebGlResult,
+} from "./raster-webgl";
 
 export type RasterFrameRoute = "qr" | "raster" | "drop";
 
@@ -29,7 +36,18 @@ export interface RasterClientDiagnostics {
   readonly duplicateCandidates: number;
   readonly replacedCandidates: number;
   readonly trackingRuns: number;
+  readonly samplingPath: string | undefined;
   readonly rates: RasterMetricSnapshot;
+}
+
+export interface RasterVideoSampler {
+  sample(
+    source: TexImageSource,
+    quadrilateral: RasterQuadrilateral,
+    targetSize?: number,
+    sourceBounds?: { readonly min: number; readonly max: number },
+  ): RasterWebGlResult;
+  dispose(): void;
 }
 
 export interface RasterPacketGateResult {
@@ -43,7 +61,9 @@ export class RasterReceiveClient {
   private worker: Worker | null = null;
   private workerGeneration = 0;
   private busy = false;
-  private probeCounter = 0;
+  private videoSampler: RasterVideoSampler | null = null;
+  private quadrilateral: RasterQuadrilateral | undefined;
+  private samplingPath: string | undefined;
   private laneSuccess = 0;
   private locatorRejected = 0;
   private rsRejected = 0;
@@ -58,7 +78,10 @@ export class RasterReceiveClient {
   private trackingRuns = 0;
   private readonly metrics = new RollingRasterMetrics();
 
-  constructor(private readonly onPackets: (frames: ParsedRasterPacket[], now: number) => void) {}
+  constructor(
+    private readonly onPackets: (frames: ParsedRasterPacket[], now: number) => void,
+    private readonly createVideoSampler: () => RasterVideoSampler = () => new RasterWebGlSampler(),
+  ) {}
 
   get diagnostics(): RasterClientDiagnostics {
     const snapshot = this.lockState.snapshot;
@@ -80,6 +103,7 @@ export class RasterReceiveClient {
       duplicateCandidates: this.duplicateCandidates,
       replacedCandidates: this.replacedCandidates,
       trackingRuns: this.trackingRuns,
+      samplingPath: this.samplingPath,
       rates: this.metrics.snapshot(performance.now()),
     };
   }
@@ -93,6 +117,14 @@ export class RasterReceiveClient {
     this.lockState.observeBootstrap(bootstrap, quadrilateral, now);
     this.streamKey = undefined;
     this.destroyWorker();
+    this.quadrilateral = quadrilateral;
+    try {
+      this.videoSampler = this.createVideoSampler();
+      this.samplingPath = "WebGL2 就绪";
+    } catch {
+      this.videoSampler = null;
+      this.samplingPath = "CPU RGBA（WebGL2 不可用）";
+    }
     const generation = ++this.workerGeneration;
     const worker = createRasterWorker();
     this.worker = worker;
@@ -116,9 +148,40 @@ export class RasterReceiveClient {
     const state = this.lockState.tick(now);
     if (before !== "QR_ACQUIRE" && state === "QR_ACQUIRE") this.destroyWorker();
     if (state !== "RASTER_LOCKED" || calibrationRunning) return "qr";
-    this.probeCounter++;
-    if (this.probeCounter % 10 === 0) return "qr";
     return this.busy || !this.worker ? "drop" : "raster";
+  }
+
+  submitSource(source: TexImageSource, id: number): boolean {
+    const bootstrap = this.lockState.activeBootstrap;
+    if (this.busy || !this.worker || !bootstrap || !this.videoSampler || !this.quadrilateral) return false;
+    let sampled: RasterWebGlResult;
+    try {
+      sampled = this.videoSampler.sample(
+        source,
+        this.quadrilateral,
+        undefined,
+        bootstrapQrRasterBounds(RASTER_BOOTSTRAP_QR_MODULES),
+      );
+    } catch {
+      this.videoSampler.dispose();
+      this.videoSampler = null;
+      this.samplingPath = "CPU RGBA（WebGL2 已回退）";
+      return false;
+    }
+    this.samplingPath = `WebGL2 ${sampled.diagnostics.path.toUpperCase()}`;
+    const grayBuffer = sampled.gray.buffer as ArrayBuffer;
+    const job: RasterWorkerGrayJob = {
+      type: "gray",
+      id,
+      buf: grayBuffer,
+      w: sampled.width,
+      h: sampled.height,
+      samplingMs: sampled.diagnostics.uploadMs + sampled.diagnostics.warpMs + sampled.diagnostics.readbackMs,
+      config: workerConfig(bootstrap),
+    };
+    this.busy = true;
+    this.worker.postMessage(job, [grayBuffer]);
+    return true;
   }
 
   submit(image: ImageData, id: number): boolean {
@@ -133,6 +196,9 @@ export class RasterReceiveClient {
       config: workerConfig(bootstrap),
     };
     this.busy = true;
+    this.samplingPath = this.samplingPath?.startsWith("CPU")
+      ? this.samplingPath
+      : "CPU RGBA";
     this.worker.postMessage(job, [image.data.buffer]);
     return true;
   }
@@ -151,6 +217,7 @@ export class RasterReceiveClient {
     this.duplicateCandidates = 0;
     this.replacedCandidates = 0;
     this.trackingRuns = 0;
+    this.samplingPath = undefined;
     this.metrics.reset();
     this.streamKey = undefined;
   }
@@ -195,7 +262,9 @@ export class RasterReceiveClient {
     this.worker?.terminate();
     this.worker = null;
     this.busy = false;
-    this.probeCounter = 0;
+    this.videoSampler?.dispose();
+    this.videoSampler = null;
+    this.quadrilateral = undefined;
   }
 }
 

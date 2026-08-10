@@ -62,6 +62,22 @@ test("frame processor buffers duplicates before RS and commits only on a new tic
   assert.equal(committed.laneSuccess, 4);
 });
 
+test("gray frame processor commits four lanes without a full RGBA camera frame", () => {
+  const processor = new RasterFrameProcessor();
+  processor.lock(quad);
+  const firstRaster = composeRasterFrame(packets, RASTER_PROFILES.H1, 40);
+  const secondRaster = composeRasterFrame(packets, RASTER_PROFILES.H1, 41);
+  const first = processor.processGray(toGray(firstRaster), 304, 304, RASTER_PROFILES.H1, 1, 2.5);
+  assert.equal(first.candidateDisposition, "buffered");
+  assert.equal(first.laneSuccess, 0);
+  assert.ok(first.timings.samplingMs >= 2.5);
+  const committed = processor.processGray(toGray(secondRaster), 304, 304, RASTER_PROFILES.H1, 2, 1.25);
+  assert.equal(committed.candidateDisposition, "committed");
+  assert.equal(committed.displayTick, 40);
+  assert.equal(committed.observedDisplayTick, 41);
+  assert.equal(committed.laneSuccess, 4);
+});
+
 test("tracking runs every four new ticks and retries immediately after an untracked quality failure", () => {
   const processor = new RasterFrameProcessor(4);
   processor.lock(quad);
@@ -120,3 +136,7 @@ test("rolling raster metrics keep unique ticks, lanes, complete frames, bytes, a
   });
   assert.equal(metrics.snapshot(1_201).uniqueRasterFps, 0);
 });
+
+function toGray(raster: ReturnType<typeof composeRasterFrame>): Uint8Array {
+  return Uint8Array.from(raster.modules, (module) => module === 1 ? 0 : 255);
+}
