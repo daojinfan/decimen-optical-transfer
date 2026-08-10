@@ -7,8 +7,8 @@ import {
   rasterProfileById,
 } from "./raster-profile";
 
-const RASTER_MAGIC_0 = 0xd1;
-const RASTER_MAGIC_1 = 0x52;
+const RASTER_MAGIC_0 = 0x44;
+const RASTER_MAGIC_1 = 0x4f;
 export const RASTER_ENVELOPE_VERSION = 1;
 
 export interface RasterEnvelope {
@@ -39,8 +39,8 @@ export function packRasterEnvelope(
   if (packet.length > RASTER_PACKET_MAX_BYTES) {
     throw new RangeError(`Raster packet exceeds ${RASTER_PACKET_MAX_BYTES} bytes.`);
   }
-  if (!Number.isInteger(flags) || flags < 0 || flags > 0xff) {
-    throw new RangeError("Raster envelope flags must fit in one byte.");
+  if (flags !== 0) {
+    throw new Error("Raster envelope version 1 flags must be zero.");
   }
 
   const out = new Uint8Array(
@@ -86,6 +86,7 @@ export function parseRasterEnvelope(
   if (profile === null || (expectedProfile !== undefined && profile.id !== expectedProfile.id)) {
     throw new Error("Raster envelope profile is unsupported or unexpected.");
   }
+  if (bytes[6] !== 0) throw new Error("Raster envelope version 1 flags must be zero.");
   if (bytes[7] !== 0) throw new Error("Raster envelope reserved byte must be zero.");
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

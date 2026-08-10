@@ -21,10 +21,10 @@ function deterministicBytes(length: number): Uint8Array {
 
 test("fixed raster mask is deterministic and reversible", () => {
   const input = deterministicBytes(1024);
-  const masked = applyRasterMask(input);
+  const masked = applyRasterMask(input, RASTER_PROFILES.H1, 0);
   assert.notDeepEqual(masked, input);
-  assert.deepEqual(applyRasterMask(masked), input);
-  assert.deepEqual(applyRasterMask(input), masked);
+  assert.deepEqual(applyRasterMask(masked, RASTER_PROFILES.H1, 0), input);
+  assert.deepEqual(applyRasterMask(input, RASTER_PROFILES.H1, 0), masked);
 });
 
 test("raster interleave and deinterleave are exact inverses", () => {
@@ -32,10 +32,22 @@ test("raster interleave and deinterleave are exact inverses", () => {
   assert.deepEqual(deinterleaveRasterCodewords(interleaveRasterCodewords(input)), input);
 });
 
+test("profile and lane derive distinct reversible encoded patterns", () => {
+  const data = deterministicBytes(RASTER_DATA_BYTES);
+  const variants = [RASTER_PROFILES.H1, RASTER_PROFILES.H2].flatMap((profile) =>
+    Array.from({ length: profile.lanes }, (_, lane) => {
+      const encoded = encodeRasterEcc(data, profile, lane);
+      assert.deepEqual(decodeRasterEcc(encoded, profile, lane), data);
+      return Buffer.from(encoded).toString("hex");
+    }),
+  );
+  assert.equal(new Set(variants).size, variants.length);
+});
+
 test("RS(255,223) roundtrips and corrects 16 byte errors in every codeword", () => {
   const data = deterministicBytes(RASTER_DATA_BYTES);
-  const encoded = encodeRasterEcc(data);
-  assert.deepEqual(decodeRasterEcc(encoded), data);
+  const encoded = encodeRasterEcc(data, RASTER_PROFILES.H1, 2);
+  assert.deepEqual(decodeRasterEcc(encoded, RASTER_PROFILES.H1, 2), data);
 
   const damaged = encoded.slice();
   for (let symbol = 0; symbol < 16; symbol++) {
@@ -44,16 +56,21 @@ test("RS(255,223) roundtrips and corrects 16 byte errors in every codeword", () 
       damaged[offset] ^= ((symbol + word + 1) * 17) & 0xff || 1;
     }
   }
-  assert.deepEqual(decodeRasterEcc(damaged), data);
+  assert.deepEqual(decodeRasterEcc(damaged, RASTER_PROFILES.H1, 2), data);
 });
 
 test("damage beyond one codeword's correction budget is rejected by RS or CRC", () => {
   const packet = deterministicBytes(500);
   const data = padRasterEnvelope(packRasterEnvelope(packet, RASTER_PROFILES.H1));
-  const damaged = encodeRasterEcc(data);
+  const damaged = encodeRasterEcc(data, RASTER_PROFILES.H1, 0);
   for (let symbol = 0; symbol < 17; symbol++) {
     damaged[symbol * RASTER_RS_CODEWORDS] ^= (symbol * 29 + 1) & 0xff;
   }
 
-  assert.throws(() => parseRasterEnvelope(decodeRasterEcc(damaged), RASTER_PROFILES.H1));
+  assert.throws(() =>
+    parseRasterEnvelope(
+      decodeRasterEcc(damaged, RASTER_PROFILES.H1, 0),
+      RASTER_PROFILES.H1,
+    ),
+  );
 });

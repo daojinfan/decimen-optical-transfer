@@ -81,7 +81,8 @@ const packets = Array.from({ length: 4 }, (_, lane) =>
     (_, index) => (lane * 83 + index * 157 + (index >>> 2)) & 0xff,
   ),
 );
-const logical = composeRasterFrame(packets, RASTER_PROFILES.H1);
+const displayTick = 0x5a;
+const logical = composeRasterFrame(packets, RASTER_PROFILES.H1, displayTick);
 const clean = rasterToRgba(logical, 2);
 const fixtures = [
   describe("clean", clean, { kind: "identity" }),
@@ -96,11 +97,14 @@ console.log(
       schemaVersion: 1,
       status: "fixture-only",
       profile: RASTER_PROFILES.H1.name,
+      displayTick,
       logicalGrid: { widthModules: logical.size, heightModules: logical.size, moduleScale: 2 },
       fixtures,
       samplerContract: {
         input: "RasterRgbaFixture { width, height, data: Uint8ClampedArray RGBA8888 }",
-        output: "LogicalRaster { size: 304, modules: Uint8Array of binary row-major samples } | null",
+        output:
+          "LogicalRaster { size: 304, modules: Uint8Array of binary row-major samples } | null; " +
+          "decodeRasterFrame returns displayTick and packets",
         nextStep: "Locate four outer markers, estimate a homography, sample module centers, then call decodeRasterFrame.",
       },
     },

@@ -4,10 +4,13 @@ import ReedSolomonEncoderImport from "@zxing/library/cjs/core/common/reedsolomon
 import {
   RASTER_DATA_BYTES,
   RASTER_ENCODED_BYTES,
+  RASTER_LANE_COUNT,
   RASTER_RS_CODEWORD_BYTES,
   RASTER_RS_CODEWORDS,
   RASTER_RS_DATA_BYTES,
   RASTER_RS_ECC_BYTES,
+  type RasterProfile,
+  rasterProfileById,
 } from "./raster-profile";
 
 // ZXing publishes these focused CommonJS subpaths alongside declarations. The
@@ -25,9 +28,27 @@ const encoder = new ReedSolomonEncoder(field);
 const decoder = new ReedSolomonDecoder(field);
 const MASK_SEED = 0x6d2b79f5;
 
-export function applyRasterMask(bytes: Uint8Array): Uint8Array {
+function maskSeed(profile: RasterProfile, laneIndex: number): number {
+  if (rasterProfileById(profile.id) === null) {
+    throw new RangeError("Raster mask profile is unsupported.");
+  }
+  if (!Number.isInteger(laneIndex) || laneIndex < 0 || laneIndex >= RASTER_LANE_COUNT) {
+    throw new RangeError("Raster mask lane index is invalid.");
+  }
+  return (
+    MASK_SEED ^
+    Math.imul(profile.id, 0x9e3779b1) ^
+    Math.imul(laneIndex + 1, 0x85ebca6b)
+  ) >>> 0;
+}
+
+export function applyRasterMask(
+  bytes: Uint8Array,
+  profile: RasterProfile,
+  laneIndex: number,
+): Uint8Array {
   const out = new Uint8Array(bytes.length);
-  let state = MASK_SEED;
+  let state = maskSeed(profile, laneIndex);
   for (let index = 0; index < bytes.length; index++) {
     state ^= state << 13;
     state ^= state >>> 17;
@@ -65,11 +86,15 @@ export function deinterleaveRasterCodewords(interleaved: Uint8Array): Uint8Array
   return out;
 }
 
-export function encodeRasterEcc(data: Uint8Array): Uint8Array {
+export function encodeRasterEcc(
+  data: Uint8Array,
+  profile: RasterProfile,
+  laneIndex: number,
+): Uint8Array {
   if (data.length !== RASTER_DATA_BYTES) {
     throw new RangeError(`Expected ${RASTER_DATA_BYTES} raster data bytes.`);
   }
-  const masked = applyRasterMask(data);
+  const masked = applyRasterMask(data, profile, laneIndex);
   const codewords = new Uint8Array(RASTER_ENCODED_BYTES);
   for (let word = 0; word < RASTER_RS_CODEWORDS; word++) {
     const encoded = new Int32Array(RASTER_RS_CODEWORD_BYTES);
@@ -83,7 +108,11 @@ export function encodeRasterEcc(data: Uint8Array): Uint8Array {
   return interleaveRasterCodewords(codewords);
 }
 
-export function decodeRasterEcc(interleaved: Uint8Array): Uint8Array {
+export function decodeRasterEcc(
+  interleaved: Uint8Array,
+  profile: RasterProfile,
+  laneIndex: number,
+): Uint8Array {
   const codewords = deinterleaveRasterCodewords(interleaved);
   const masked = new Uint8Array(RASTER_DATA_BYTES);
   for (let word = 0; word < RASTER_RS_CODEWORDS; word++) {
@@ -101,5 +130,5 @@ export function decodeRasterEcc(interleaved: Uint8Array): Uint8Array {
       masked[word * RASTER_RS_DATA_BYTES + index] = received[index]!;
     }
   }
-  return applyRasterMask(masked);
+  return applyRasterMask(masked, profile, laneIndex);
 }

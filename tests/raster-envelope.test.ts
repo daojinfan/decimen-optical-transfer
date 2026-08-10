@@ -10,11 +10,19 @@ import { RASTER_PROFILES } from "../shared/raster-profile.ts";
 const packet = Uint8Array.from([0, 1, 2, 253, 254, 255]);
 
 test("raster envelope has a stable golden vector", () => {
-  const envelope = packRasterEnvelope(packet, RASTER_PROFILES.H1, 0xa5);
-  assert.equal(Buffer.from(envelope).toString("hex"), "d15201010600a500000102fdfefff216cab9");
+  const envelope = packRasterEnvelope(packet, RASTER_PROFILES.H1);
+  assert.equal(Buffer.from(envelope).toString("hex"), "444f010106000000000102fdfeff5d842ec9");
   const parsed = parseRasterEnvelope(envelope, RASTER_PROFILES.H1);
-  assert.equal(parsed.flags, 0xa5);
+  assert.equal(parsed.flags, 0);
   assert.deepEqual(parsed.packet, packet);
+});
+
+test("raster envelope version 1 rejects non-zero flags while packing and parsing", () => {
+  assert.throws(() => packRasterEnvelope(packet, RASTER_PROFILES.H1, 1), /flags/);
+
+  const invalid = packRasterEnvelope(packet, RASTER_PROFILES.H1);
+  invalid[6] = 1;
+  assert.throws(() => parseRasterEnvelope(invalid), /flags/);
 });
 
 test("raster envelope rejects CRC damage", () => {
