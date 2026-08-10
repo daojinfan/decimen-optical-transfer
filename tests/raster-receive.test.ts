@@ -191,11 +191,14 @@ test("configRejected worker results count as bounded failures, never successes",
     const bootstrap = parseRasterBootstrap(packRasterBootstrap(RASTER_PROFILES.H1, 7, 10));
     client.lock(bootstrap, quad, RASTER_BOOTSTRAP_QR_VERSION, 0);
     const result: RasterWorkerFrameResult = {
-      type: "frame", id: 1, displayTick: undefined, packets: [],
+      type: "frame", id: 1, displayTick: undefined, observedDisplayTick: undefined, packets: [],
       laneSuccess: 0, locatorRejected: 0, phaseRejected: 0, referenceRejected: 0,
       rsRejected: 0, envelopeRejected: 0, configRejected: 1,
       diagnostics: { locatorScore: 0, referenceContrast: 0, referenceMismatches: 0 },
       quadrilateral: undefined,
+      uniqueTick: false, duplicateCandidate: false, replacedCandidate: false,
+      trackingPerformed: false, candidateDisposition: "rejected",
+      timings: { samplingMs: 0, phaseReferenceMs: 0, rsEnvelopeMs: 0, totalMs: 0 },
     };
     for (let i = 0; i < 3; i++) workers[0]!.onmessage!({ data: result } as MessageEvent);
     assert.equal(client.diagnostics.configRejected, 3);

@@ -113,7 +113,6 @@ const fixedRoi = new FixedRoiController();
 const calibration = new ReceiveCalibrationSession(scanMode);
 const pool = new DecodeWorkerPool(createDecodeWorker, onWorkerDecoded);
 const captureTimes: number[] = [];
-const decodeTimes: number[] = [];
 let rasterClient: RasterReceiveClient | null = null;
 let rasterActivationGeneration = 0;
 startBtn.onclick = () => void start();
@@ -434,7 +433,6 @@ type ParsedFrame = NonNullable<ReturnType<typeof parseFrame>>;
 async function onWorkerDecoded(results: DecodeResult[], job: DecodeJob) {
   const now = performance.now();
   const { parseRasterBootstrap } = await import("../shared/raster-bootstrap");
-  for (let i = 0; i < results.length; i++) decodeTimes.push(now);
   const frames: Array<{ parsed: ParsedFrame; located: LocatedCode }> = [];
   for (const result of results) {
     let bootstrap: RasterBootstrap | undefined;
@@ -500,11 +498,12 @@ async function activateRaster(
 
 function onRasterPackets(frames: ParsedRasterPacket[], now: number) {
   if (done) return;
+  let effectiveBytes = 0;
   for (const parsed of frames) {
-    decodeTimes.push(now);
     if (calibration.isRunning) finishCalibration(now, "file-frame");
-    onDecoded(parsed);
+    if (onDecoded(parsed)) effectiveBytes += parsed.block.length;
   }
+  rasterClient?.recordEffectiveBytes(effectiveBytes, now);
 }
 
 function clearRasterPipeline() {
@@ -527,8 +526,8 @@ function onCalibrationDecoded(frame: ParsedCalibrationFrame, now: number) {
   else if (outcome.completed) showCalibrationResult(outcome.snapshot);
 }
 
-function onDecoded(parsed: ParsedFrame) {
-  if (done) return;
+function onDecoded(parsed: ParsedFrame): boolean {
+  if (done) return false;
   const { header, block } = parsed;
   markSignalDecoded();
   // streamIdentity() covers every header field that has to hold constant, not
@@ -541,7 +540,9 @@ function onDecoded(parsed: ParsedFrame) {
     progressEl.style.display = "block";
     progressStatus.style.display = "flex";
   }
+  const framesNew = decoder.framesNew;
   decoder.addFrame(header.seq, block);
+  const accepted = decoder.framesNew > framesNew;
   updateProgressEstimate();
 
   if (decoder.isComplete) {
@@ -550,6 +551,7 @@ function onDecoded(parsed: ParsedFrame) {
     const ok = fnv1a(payload) === header.payloadFnv;
     void finish(payload, ok, seconds);
   }
+  return accepted;
 }
 
 function updateProgressEstimate() {
@@ -822,16 +824,27 @@ function updateStats() {
     while (a.length > 0 && a[0]! < now - STATS_WINDOW_MS) a.shift();
   };
   prune(captureTimes);
-  prune(decodeTimes);
   const perSecond = (a: number[]) => a.length / (STATS_WINDOW_MS / 1000);
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
-  metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
   metric("m-mode").textContent = fixedRoi.active ? "固定四区" : "全帧搜索";
   const raster = rasterClient?.diagnostics;
+  const rates = raster?.rates;
   metric("m-raster-profile").textContent = raster?.configLabel ?? "—";
-  metric("m-raster-lanes").textContent = `${raster?.laneSuccess ?? 0}/4`;
-  metric("m-raster-rs").textContent = String(raster?.rsRejected ?? 0);
-  metric("m-raster-phase").textContent = String(raster?.phaseRejected ?? 0);
+  metric("m-raster-unique").textContent = rates?.uniqueRasterFps.toFixed(1) ?? "—";
+  metric("m-raster-packets").textContent = rates?.lanePacketsPerSecond.toFixed(1) ?? "—";
+  metric("m-raster-full").textContent = rates?.completeFramesPerSecond.toFixed(1) ?? "—";
+  metric("m-raster-rate").textContent = rates
+    ? `${rates.effectiveKiBPerSecond.toFixed(1)} KiB/s`
+    : decoder ? `${goodputKbs(Math.max(0.1, (now - startTs) / 1000)).toFixed(1)} KiB/s` : "—";
+  metric("m-raster-stages").textContent = rates
+    ? `${rates.samplingMs.toFixed(1)} / ${rates.phaseReferenceMs.toFixed(1)} / ${rates.rsEnvelopeMs.toFixed(1)} / ${rates.totalMs.toFixed(1)} ms`
+    : "—";
+  metric("m-raster-rejects").textContent = raster
+    ? `定位 ${raster.locatorRejected} · Phase ${raster.phaseRejected} · 参考 ${raster.referenceRejected} · RS ${raster.rsRejected} · 包络 ${raster.envelopeRejected} · 配置 ${raster.configRejected} · 包 ${raster.packetRejected}`
+    : "—";
+  metric("m-raster-candidates").textContent = raster
+    ? `重复 ${raster.duplicateCandidates} · 替换 ${raster.replacedCandidates} · 定位 ${raster.trackingRuns}`
+    : "—";
   metric("m-raster-relock").textContent = String(raster?.relockCount ?? 0);
   if (raster && raster.state !== "QR_ACQUIRE") metric("m-mode").textContent = raster.state;
   if (calibration.isRunning) {
@@ -842,7 +855,6 @@ function updateStats() {
   if (!decoder) return;
   const elapsed = (now - startTs) / 1000;
   updateProgressEstimate();
-  metric("m-rate").textContent = `${goodputKbs(elapsed).toFixed(1)} KB/s`;
   metric("m-time").textContent = `${elapsed.toFixed(0)} 秒`;
   metric("m-frames").textContent = `${decoder.framesNew}/${decoder.framesDup}`;
   metric("m-k").textContent = String(decoder.k);

@@ -1,6 +1,7 @@
 import type { RasterBootstrap } from "../shared/raster-bootstrap";
 import { RasterLockController, type RasterFailureKind } from "../shared/raster-lock";
 import type { RasterQuadrilateral } from "../shared/raster-sampler";
+import { RollingRasterMetrics, type RasterMetricSnapshot } from "../shared/raster-metrics";
 import { createRasterWorker } from "./raster-worker-factory";
 import { parseRasterPackets, type ParsedRasterPacket } from "./raster-receive";
 import type {
@@ -17,11 +18,18 @@ export interface RasterClientDiagnostics {
   readonly profileName: string | undefined;
   readonly configLabel: string | undefined;
   readonly laneSuccess: number;
+  readonly locatorRejected: number;
   readonly rsRejected: number;
   readonly phaseRejected: number;
+  readonly referenceRejected: number;
+  readonly envelopeRejected: number;
   readonly configRejected: number;
   readonly packetRejected: number;
   readonly relockCount: number;
+  readonly duplicateCandidates: number;
+  readonly replacedCandidates: number;
+  readonly trackingRuns: number;
+  readonly rates: RasterMetricSnapshot;
 }
 
 export interface RasterPacketGateResult {
@@ -37,11 +45,18 @@ export class RasterReceiveClient {
   private busy = false;
   private probeCounter = 0;
   private laneSuccess = 0;
+  private locatorRejected = 0;
   private rsRejected = 0;
   private phaseRejected = 0;
+  private referenceRejected = 0;
+  private envelopeRejected = 0;
   private configRejected = 0;
   private packetRejected = 0;
   private streamKey: string | undefined;
+  private duplicateCandidates = 0;
+  private replacedCandidates = 0;
+  private trackingRuns = 0;
+  private readonly metrics = new RollingRasterMetrics();
 
   constructor(private readonly onPackets: (frames: ParsedRasterPacket[], now: number) => void) {}
 
@@ -54,11 +69,18 @@ export class RasterReceiveClient {
       configLabel: bootstrap === undefined ? undefined :
         `${bootstrap.fps}帧/秒 · ${bootstrap.blockLen}字节/路 · RS×${bootstrap.codec.rsCodewords}`,
       laneSuccess: this.laneSuccess,
+      locatorRejected: this.locatorRejected,
       rsRejected: this.rsRejected,
       phaseRejected: this.phaseRejected,
+      referenceRejected: this.referenceRejected,
+      envelopeRejected: this.envelopeRejected,
       configRejected: this.configRejected,
       packetRejected: this.packetRejected,
       relockCount: snapshot.relockCount,
+      duplicateCandidates: this.duplicateCandidates,
+      replacedCandidates: this.replacedCandidates,
+      trackingRuns: this.trackingRuns,
+      rates: this.metrics.snapshot(performance.now()),
     };
   }
 
@@ -119,19 +141,37 @@ export class RasterReceiveClient {
     this.destroyWorker();
     this.lockState.reset();
     this.laneSuccess = 0;
+    this.locatorRejected = 0;
     this.rsRejected = 0;
     this.phaseRejected = 0;
+    this.referenceRejected = 0;
+    this.envelopeRejected = 0;
     this.configRejected = 0;
     this.packetRejected = 0;
+    this.duplicateCandidates = 0;
+    this.replacedCandidates = 0;
+    this.trackingRuns = 0;
+    this.metrics.reset();
     this.streamKey = undefined;
+  }
+
+  recordEffectiveBytes(bytes: number, now: number): void {
+    this.metrics.recordEffectiveBytes(bytes, now);
   }
 
   private handleResult(frame: RasterWorkerFrameResult): void {
     if (this.lockState.state === "QR_ACQUIRE") return;
     const now = performance.now();
     this.laneSuccess = frame.laneSuccess;
+    this.locatorRejected += frame.locatorRejected;
     this.rsRejected += frame.rsRejected;
     this.phaseRejected += frame.phaseRejected;
+    this.referenceRejected += frame.referenceRejected;
+    this.envelopeRejected += frame.envelopeRejected;
+    if (frame.duplicateCandidate) this.duplicateCandidates++;
+    if (frame.replacedCandidate) this.replacedCandidates++;
+    if (frame.trackingPerformed) this.trackingRuns++;
+    this.metrics.recordFrame(frame, now);
     let failure: RasterFailureKind | undefined;
     if (frame.configRejected) {
       this.configRejected += frame.configRejected;
