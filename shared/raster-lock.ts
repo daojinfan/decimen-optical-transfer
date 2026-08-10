@@ -2,11 +2,13 @@ import type { RasterBootstrap } from "./raster-bootstrap";
 import type { RasterQuadrilateral } from "./raster-sampler";
 
 export type RasterReceiveState = "QR_ACQUIRE" | "RASTER_LOCKED" | "RASTER_RECOVERING";
-export type RasterFailureKind = "locator" | "phase" | "reference";
+export type RasterFailureKind = "locator" | "phase" | "reference" | "config" | "packet";
 
 export interface RasterLockSnapshot {
   readonly state: RasterReceiveState;
+  /** Legacy internal profile key; user-facing labels use profileLabel/configLabel. */
   readonly profileName: string | undefined;
+  readonly profileLabel: string | undefined;
   readonly sessionId: number | undefined;
   readonly epoch: number | undefined;
   readonly quadrilateral: RasterQuadrilateral | undefined;
@@ -53,6 +55,8 @@ export class RasterLockController {
     return {
       state: this.receiveState,
       profileName: this.bootstrap?.profile.name,
+      profileLabel: this.bootstrap === undefined ? undefined :
+        `${this.bootstrap.fps}帧/秒 · ${this.bootstrap.blockLen}字节/路 · RS×${this.bootstrap.codec.rsCodewords}`,
       sessionId: this.bootstrap?.sessionId,
       epoch: this.bootstrap?.epoch,
       quadrilateral: this.quadrilateral,

@@ -11,6 +11,10 @@ import {
   RASTER_LANE_COUNT,
   RASTER_LANE_MODULES,
   rasterProfileById,
+  rasterCodecFor,
+  type RasterCodec,
+  type RasterBlockLength,
+  type RasterFps,
   type RasterProfile,
 } from "../shared/raster-profile";
 import {
@@ -34,6 +38,7 @@ export interface RasterWorkerFrameResult {
   readonly referenceRejected: number;
   readonly rsRejected: number;
   readonly envelopeRejected: number;
+  readonly configRejected: number;
   readonly diagnostics: RasterSampleDiagnostics;
   readonly quadrilateral: RasterQuadrilateral | undefined;
 }
@@ -44,13 +49,21 @@ export interface RasterWorkerFrameJob {
   readonly buf: ArrayBuffer;
   readonly w: number;
   readonly h: number;
+  readonly config: RasterWorkerConfig;
+}
+
+export interface RasterWorkerConfig {
   readonly profileId: number;
+  readonly fps: RasterFps;
+  readonly blockLen: RasterBlockLength;
+  readonly codec: RasterCodec;
 }
 
 export interface RasterWorkerLockJob {
   readonly type: "lock";
   readonly quadrilateral: RasterQuadrilateral;
   readonly qrVersion: number;
+  readonly config: RasterWorkerConfig;
 }
 
 export interface RasterWorkerResetJob { readonly type: "reset"; }
@@ -123,6 +136,7 @@ type MutableResult = {
   referenceRejected: number;
   rsRejected: number;
   envelopeRejected: number;
+  configRejected: number;
   diagnostics: RasterSampleDiagnostics;
   quadrilateral: RasterQuadrilateral | undefined;
 };
@@ -132,6 +146,7 @@ function emptyResult(id: number, diagnostics: RasterSampleDiagnostics): MutableR
     type: "frame", id, displayTick: undefined, packets: [], laneSuccess: 0,
     locatorRejected: 0, phaseRejected: 0, referenceRejected: 0,
     rsRejected: 0, envelopeRejected: 0, diagnostics, quadrilateral: undefined,
+    configRejected: 0,
   };
 }
 
@@ -149,6 +164,21 @@ function extractLane(raster: LogicalRaster, lane: number): Uint8Array {
   return modules;
 }
 
+function sameCodec(left: RasterCodec | undefined, right: RasterCodec | undefined): boolean {
+  if (left === undefined || right === undefined) return false;
+  return left.kind === right.kind && left.version === right.version &&
+    left.formatId === right.formatId && left.rsCodewords === right.rsCodewords &&
+    left.dataBytes === right.dataBytes && left.encodedBytes === right.encodedBytes &&
+    left.packetBytes === right.packetBytes;
+}
+
+export function resolveRasterWorkerConfig(config: RasterWorkerConfig | undefined): RasterProfile | null {
+  if (config === undefined) return null;
+  const profile = rasterProfileById(config.profileId);
+  if (profile === null || profile.fps !== config.fps || profile.blockLen !== config.blockLen) return null;
+  return sameCodec(rasterCodecFor(profile), config.codec) ? profile : null;
+}
+
 const workerScope = typeof self === "undefined" ? undefined : self as unknown as {
   onmessage: ((event: MessageEvent<RasterWorkerJob>) => void) | null;
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -156,21 +186,42 @@ const workerScope = typeof self === "undefined" ? undefined : self as unknown as
 
 if (workerScope) {
   const processor = new RasterFrameProcessor();
+  let activeConfig: RasterWorkerConfig | undefined;
+  let activeProfile: RasterProfile | undefined;
   workerScope.onmessage = (event) => {
     const job = event.data;
     if (job.type === "lock") {
-      if (job.qrVersion === RASTER_BOOTSTRAP_QR_VERSION) {
+      const profile = resolveRasterWorkerConfig(job.config);
+      if (profile !== null && job.qrVersion === RASTER_BOOTSTRAP_QR_VERSION) {
         processor.lock(job.quadrilateral, RASTER_BOOTSTRAP_QR_MODULES);
+        activeConfig = job.config;
+        activeProfile = profile;
       } else {
         processor.reset();
+        activeConfig = undefined;
+        activeProfile = undefined;
       }
       return;
     }
-    if (job.type === "reset") { processor.reset(); return; }
-    const profile = rasterProfileById(job.profileId);
+    if (job.type === "reset") {
+      processor.reset();
+      activeConfig = undefined;
+      activeProfile = undefined;
+      return;
+    }
+    const profile = activeProfile !== undefined && activeConfig !== undefined &&
+      resolveRasterWorkerConfig(job.config) !== null && sameConfig(activeConfig, job.config)
+      ? activeProfile
+      : null;
     const result = profile === null
-      ? emptyResult(job.id, processor.sampler.diagnostics)
+      ? { ...emptyResult(job.id, processor.sampler.diagnostics), configRejected: 1 }
       : processor.process({ width: job.w, height: job.h, data: new Uint8ClampedArray(job.buf) }, profile, job.id);
     workerScope.postMessage(result, result.packets.map((packet) => packet.buffer));
   };
+}
+
+function sameConfig(left: RasterWorkerConfig | undefined, right: RasterWorkerConfig | undefined): boolean {
+  if (left === undefined || right === undefined) return false;
+  return left.profileId === right.profileId && left.fps === right.fps &&
+    left.blockLen === right.blockLen && sameCodec(left.codec, right.codec);
 }

@@ -101,15 +101,29 @@
             显示尺寸
             <input id="cfg-size" type="range" min="300" max="1200" step="50" value="900" />
           </label>
-          <label id="raster-profile-setting" hidden>
-            高速档位
-            <select id="cfg-raster-profile">
-              <option value="H1" selected>H1 · 24 帧/秒</option>
-              <option value="H2">H2 · 30 帧/秒</option>
+          <label id="raster-fps-setting" hidden>
+            帧率
+            <select id="cfg-raster-fps">
+              <option value="10">10 帧/秒</option>
+              <option value="15">15 帧/秒</option>
+              <option value="20">20 帧/秒</option>
+              <option value="24" selected>24 帧/秒</option>
+              <option value="30">30 帧/秒</option>
+              <option value="60">60 帧/秒（实验）</option>
+            </select>
+          </label>
+          <label id="raster-bytes-setting" hidden>
+            每路喷泉数据
+            <select id="cfg-raster-bytes">
+              <option value="500">500 字节/路</option>
+              <option value="1000">1000 字节/路</option>
+              <option value="1465" selected>1465 字节/路</option>
+              <option value="1975">1975 字节/路</option>
             </select>
           </label>
           <button id="toggle-calibration" class="secondary-button" type="button">开始校准</button>
         </div>
+        <div class="settings-actual" id="raster-live-spec" hidden aria-live="polite"></div>
         <!-- What the knobs above actually produced; filled by main.ts when a
              stream locks its first frame. -->
         <dl class="stream-specs" id="stream-specs" hidden>
@@ -119,6 +133,7 @@
           <div><dt>每路载荷</dt><dd id="spec-frame">—</dd></div>
           <div><dt>理论有效速度</dt><dd id="spec-throughput">—</dd></div>
           <div><dt>二维码</dt><dd id="spec-qr">—</dd></div>
+          <div><dt>RS 组数</dt><dd id="spec-rs">—</dd></div>
           <div><dt>正在发送</dt><dd id="spec-payload">—</dd></div>
           <div><dt>压缩方式</dt><dd id="spec-compression">—</dd></div>
           <div><dt>喷泉码数据块</dt><dd id="spec-k">—</dd></div>

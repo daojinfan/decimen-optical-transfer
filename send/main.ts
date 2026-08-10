@@ -26,8 +26,13 @@ import {
   RASTER_BOOTSTRAP_QR_VERSION,
   resizeRasterBootstrapQr,
 } from "../shared/raster-bootstrap-display";
-import { RASTER_GRID_MODULES, RASTER_PROFILES, type RasterProfile } from "../shared/raster-profile";
-import { RasterSchedule, rasterDisplayMetrics } from "../shared/raster-schedule";
+import {
+  RASTER_GRID_MODULES,
+  getRasterTransportConfig,
+  rasterCodecFor,
+  type RasterTransportConfig,
+} from "../shared/raster-profile";
+import { RasterSchedule, rasterTransportMetrics } from "../shared/raster-schedule";
 import { formatBytes } from "../shared/format";
 import {
   MAX_SOURCE_BLOCKS,
@@ -97,8 +102,11 @@ const qrFpsSetting = document.getElementById("qr-fps-setting")!;
 const qrBytesSetting = document.getElementById("qr-bytes-setting")!;
 const qrEccSetting = document.getElementById("qr-ecc-setting")!;
 const qrSizeSetting = document.getElementById("qr-size-setting")!;
-const rasterProfileSetting = document.getElementById("raster-profile-setting")!;
-const cfgRasterProfile = document.getElementById("cfg-raster-profile") as HTMLSelectElement;
+const rasterFpsSetting = document.getElementById("raster-fps-setting")!;
+const rasterBytesSetting = document.getElementById("raster-bytes-setting")!;
+const rasterLiveSpec = document.getElementById("raster-live-spec")!;
+const cfgRasterFps = document.getElementById("cfg-raster-fps") as HTMLSelectElement;
+const cfgRasterBytes = document.getElementById("cfg-raster-bytes") as HTMLSelectElement;
 const streamSpecs = document.getElementById("stream-specs")!;
 const footerHint = document.getElementById("footer-hint")!;
 const spec = (id: string) => document.getElementById(id)!;
@@ -214,8 +222,24 @@ function currentTransport(): TransportMode {
   return transportInputs.find((input) => input.checked)?.value === "raster" ? "raster" : "qr";
 }
 
-function currentRasterProfile(): RasterProfile {
-  return cfgRasterProfile.value === "H2" ? RASTER_PROFILES.H2 : RASTER_PROFILES.H1;
+function currentRasterTransportConfig(): RasterTransportConfig {
+  const config = getRasterTransportConfig(Number(cfgRasterFps.value), Number(cfgRasterBytes.value));
+  if (config === null) throw new Error("光栅传输配置无效，请重新选择帧率和每路数据量。");
+  return config;
+}
+
+function updateRasterMetricsPreview(): void {
+  const config = getRasterTransportConfig(Number(cfgRasterFps.value), Number(cfgRasterBytes.value));
+  const raster = currentTransport() === "raster";
+  rasterLiveSpec.hidden = !raster;
+  if (!raster || config === null) {
+    rasterLiveSpec.textContent = "";
+    return;
+  }
+  const metrics = rasterTransportMetrics(config);
+  rasterLiveSpec.textContent =
+    `${config.fps} 帧/秒 · ${config.blockLen} 字节/路 · ` +
+    `理论有效速度 ${formatBytes(Math.round(metrics.theoreticalPayloadBytesPerSecond))}/秒`;
 }
 
 function updateTransportSettings(): void {
@@ -224,7 +248,9 @@ function updateTransportSettings(): void {
     element.hidden = raster;
   }
   qrSizeSetting.hidden = false;
-  rasterProfileSetting.hidden = !raster;
+  rasterFpsSetting.hidden = !raster;
+  rasterBytesSetting.hidden = !raster;
+  updateRasterMetricsPreview();
   toggleCalibration.disabled = raster;
 }
 
@@ -441,7 +467,12 @@ async function main() {
   for (const el of [cfgEcc, cfgSize]) {
     el.addEventListener("change", () => void startStream());
   }
-  cfgRasterProfile.addEventListener("change", () => void startStream());
+  for (const el of [cfgRasterFps, cfgRasterBytes]) {
+    el.addEventListener("change", () => {
+      updateRasterMetricsPreview();
+      void startStream();
+    });
+  }
   toggleCalibration.addEventListener("click", () => {
     if (calibrationRunning) stopCalibration();
     else void startCalibration();
@@ -649,6 +680,7 @@ async function startQrStream(revealStage = false) {
         (frameBytes * txFps * batchCodeCount) / expectedFountainOverhead(encoder.k),
       )} /秒`;
       spec("spec-qr").textContent = `每码版本 V${version} · 纠错 ${ecc}`;
+      spec("spec-rs").textContent = "不适用";
       spec("spec-payload").textContent = `${name} · ${formatBytes(fileSize)}`;
       spec("spec-compression").textContent =
         compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "无压缩";
@@ -709,28 +741,29 @@ async function startRasterStream(revealStage = false): Promise<void> {
   }
 
   const { name, size: fileSize, payload, compression, transmittedSize } = selectedFile;
-  const profile = currentRasterProfile();
-  const metrics = rasterDisplayMetrics(profile);
+  const config = currentRasterTransportConfig();
+  const metrics = rasterTransportMetrics(config);
+  const codec = rasterCodecFor(config);
   const displayPx = Number(cfgSize.value);
   const sessionId = (Math.floor(Math.random() * 0xffff) + 1) & 0xffff;
-  if (!fitsInOneStream(payload.length, profile.packetBytesPerLane)) {
+  if (!fitsInOneStream(payload.length, config.packetBytesPerLane)) {
     showError(
       `${formatBytes(payload.length)} 的载荷超过高速光栅单条流容量，` +
-        `需要 ${sourceBlockCount(payload.length, profile.packetBytesPerLane).toLocaleString()} 个数据块。`,
+        `需要 ${sourceBlockCount(payload.length, config.packetBytesPerLane).toLocaleString()} 个数据块。`,
     );
     return;
   }
 
-  const encoder = new LTEncoder(payload, profile.fountainBlockBytes, sessionId);
+  const encoder = new LTEncoder(payload, config.blockLen, sessionId);
   const header: FrameHeader = {
     sessionId,
     seq: 0,
     k: encoder.k,
-    blockLen: profile.fountainBlockBytes,
+    blockLen: config.blockLen,
     totalLen: payload.length,
     payloadFnv: fnv1a(payload),
   };
-  const schedule = new RasterSchedule();
+  const schedule = new RasterSchedule(config);
   let streamReady = false;
   let generatorFailed = false;
   const queue: ImageData[] = [];
@@ -741,11 +774,11 @@ async function startRasterStream(revealStage = false): Promise<void> {
     const tick = schedule.next((seq) => packFrame({ ...header, seq }, encoder.encode(seq)));
     let image: ImageData;
     if (tick.kind === "bootstrap") {
-      image = createRasterBootstrapImage(packRasterBootstrap(profile, sessionId, tick.epoch));
+      image = createRasterBootstrapImage(packRasterBootstrap(config, sessionId, tick.epoch));
     } else {
       const raster = composeRasterFrame(
         tick.items.map((item) => item.value),
-        profile,
+        config,
         tick.displayTick,
       );
       const rgba = rasterToRgba(raster);
@@ -759,20 +792,21 @@ async function startRasterStream(revealStage = false): Promise<void> {
     if (!streamReady) {
       streamReady = true;
       display.setRasterSize(image.width);
-      spec("spec-profile").textContent = metrics.profileName;
+      spec("spec-profile").textContent = `${config.fps} 帧/秒 · ${config.blockLen} 字节/路`;
       spec("spec-grid").textContent = "高速光栅（实验）";
       spec("spec-fps").textContent = `${metrics.fps} 帧/秒`;
-      spec("spec-frame").textContent = `${metrics.lanePayloadBytes} 字节/路`;
-      spec("spec-throughput").textContent = `${Math.round(
-        metrics.theoreticalPayloadBytesPerSecond / 1024,
-      )} KiB/秒`;
-      spec("spec-qr").textContent = "全屏引导 QR · 60 tick 周期";
+      spec("spec-frame").textContent = `${metrics.blockLen} 字节/路`;
+      spec("spec-throughput").textContent = `${formatBytes(
+        Math.round(metrics.theoreticalPayloadBytesPerSecond),
+      )} /秒`;
+      spec("spec-qr").textContent = "全屏引导 QR · 启动 500 毫秒 / 每 5 秒刷新";
+      spec("spec-rs").textContent = `${codec.rsCodewords} 组`;
       spec("spec-payload").textContent = `${name} · ${formatBytes(fileSize)}`;
       spec("spec-compression").textContent =
         compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "无压缩";
       spec("spec-k").textContent = `数据块数 K = ${encoder.k}`;
       showStreamPanels(true);
-      setStatus(`正在发送 ${name}（高速光栅（实验） · ${profile.name}） - `);
+      setStatus(`正在发送 ${name}（高速光栅（实验） · ${config.fps} 帧/秒 · ${config.blockLen} 字节/路） - `);
       const share = document.createElement("button");
       share.type = "button";
       share.className = "text-button";
@@ -796,7 +830,7 @@ async function startRasterStream(revealStage = false): Promise<void> {
   };
   pump();
 
-  const interval = 1000 / profile.fps;
+  const interval = 1000 / config.fps;
   let nextAt = performance.now();
   const tick = (now: number) => {
     if (gen !== generation || generatorFailed) return;

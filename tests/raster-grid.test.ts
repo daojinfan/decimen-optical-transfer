@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   composeRasterFrame,
   decodeRasterFrame,
+  encodeRasterLane,
   RASTER_PHASE_TAGS,
   RASTER_REFERENCE_CELLS,
   readRasterDisplayTick,
@@ -12,14 +13,26 @@ import {
   validateRasterReferences,
 } from "../shared/raster-grid.ts";
 import {
+  RASTER_BLOCK_LENGTH_OPTIONS,
   RASTER_GRID_MODULES,
+  RASTER_LANE_MODULES,
+  RASTER_MARKER_MODULES,
   RASTER_PACKET_MAX_BYTES,
   RASTER_PROFILES,
+  getRasterTransportConfig,
+  rasterCodecFor,
 } from "../shared/raster-profile.ts";
 
 function lanePacket(lane: number): Uint8Array {
   return Uint8Array.from(
     { length: RASTER_PACKET_MAX_BYTES - lane * 137 },
+    (_, index) => (lane * 71 + index * 193 + (index >>> 4)) & 0xff,
+  );
+}
+
+function configuredPacket(lane: number, length: number): Uint8Array {
+  return Uint8Array.from(
+    { length },
     (_, index) => (lane * 71 + index * 193 + (index >>> 4)) & 0xff,
   );
 }
@@ -33,6 +46,43 @@ test("four-lane logical raster compose/decode is lossless", () => {
     displayTick: 0xa5,
     packets,
   });
+});
+
+test("all four v2 RS sizes compose and decode losslessly", () => {
+  for (const blockLen of RASTER_BLOCK_LENGTH_OPTIONS) {
+    const config = getRasterTransportConfig(24, blockLen)!;
+    const packets = Array.from({ length: config.lanes }, (_, lane) =>
+      configuredPacket(lane, config.packetBytesPerLane),
+    );
+    assert.deepEqual(decodeRasterFrame(composeRasterFrame(packets, config, 0x5a), config), {
+      displayTick: 0x5a,
+      packets,
+    });
+  }
+});
+
+test("small v2 lanes encode deterministic mixed filler after their selected RS bytes", () => {
+  const config = getRasterTransportConfig(10, 500)!;
+  const packet = configuredPacket(0, config.packetBytesPerLane);
+  const first = encodeRasterLane(packet, config, 0);
+  const second = encodeRasterLane(packet, config, 0);
+  assert.deepEqual(first, second);
+
+  const encodedBits = rasterCodecFor(config).encodedBytes * 8;
+  const marker = { x: 0, y: 0 };
+  let payloadIndex = 0;
+  const filler: number[] = [];
+  for (let y = 0; y < RASTER_LANE_MODULES; y++) {
+    for (let x = 0; x < RASTER_LANE_MODULES; x++) {
+      const inMarker = x >= marker.x && x < marker.x + RASTER_MARKER_MODULES &&
+        y >= marker.y && y < marker.y + RASTER_MARKER_MODULES;
+      if (inMarker) continue;
+      if (payloadIndex >= encodedBits) filler.push(first[y * RASTER_LANE_MODULES + x]!);
+      payloadIndex++;
+    }
+  }
+  assert.ok(filler.length > 0);
+  assert.deepEqual(new Set(filler), new Set([0, 1]));
 });
 
 test("logical raster produces a standard opaque RGBA fixture", () => {

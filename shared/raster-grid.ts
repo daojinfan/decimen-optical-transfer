@@ -3,12 +3,12 @@ import { packRasterEnvelope, padRasterEnvelope, parseRasterEnvelope } from "./ra
 import {
   RASTER_CENTER_GAP_MODULES,
   RASTER_EDGE_MARGIN_MODULES,
-  RASTER_ENCODED_BYTES,
   RASTER_GRID_MODULES,
   RASTER_LANE_COUNT,
   RASTER_LANE_MODULES,
   RASTER_MARKER_MODULES,
   type RasterProfile,
+  rasterCodecFor,
 } from "./raster-profile";
 
 export interface LogicalRaster {
@@ -137,8 +137,9 @@ export function encodeRasterLane(
   profile: RasterProfile,
   laneIndex: number,
 ): Uint8Array {
+  const codec = rasterCodecFor(profile);
   const encoded = encodeRasterEcc(
-    padRasterEnvelope(packRasterEnvelope(packet, profile)),
+    padRasterEnvelope(packRasterEnvelope(packet, profile), profile),
     profile,
     laneIndex,
   );
@@ -151,13 +152,16 @@ export function encodeRasterLane(
       const moduleIndex = y * RASTER_LANE_MODULES + x;
       if (isMarker(x, y, marker)) {
         modules[moduleIndex] = markerValue(x - marker.x, y - marker.y);
-      } else if (bitIndex < RASTER_ENCODED_BYTES * 8) {
+      } else if (bitIndex < codec.encodedBytes * 8) {
         modules[moduleIndex] = (encoded[bitIndex >>> 3]! >>> (7 - (bitIndex & 7))) & 1;
+        bitIndex++;
+      } else if (profile.kind === "v2") {
+        modules[moduleIndex] = rasterLaneFillerBit(laneIndex, bitIndex - codec.encodedBytes * 8);
         bitIndex++;
       }
     }
   }
-  if (bitIndex !== RASTER_ENCODED_BYTES * 8) {
+  if (bitIndex < codec.encodedBytes * 8) {
     throw new Error("Raster lane geometry did not consume the encoded payload.");
   }
   return modules;
@@ -171,8 +175,9 @@ export function decodeRasterLane(
   if (modules.length !== RASTER_LANE_MODULES ** 2) {
     throw new RangeError("Raster lane module count is invalid.");
   }
+  const codec = rasterCodecFor(profile);
   const marker = markerOrigin(laneIndex);
-  const encoded = new Uint8Array(RASTER_ENCODED_BYTES);
+  const encoded = new Uint8Array(codec.encodedBytes);
   let bitIndex = 0;
 
   for (let y = 0; y < RASTER_LANE_MODULES; y++) {
@@ -183,7 +188,7 @@ export function decodeRasterLane(
         if (value !== markerValue(x - marker.x, y - marker.y)) {
           throw new Error("Raster lane positioning marker is invalid.");
         }
-      } else if (bitIndex < RASTER_ENCODED_BYTES * 8) {
+      } else if (bitIndex < codec.encodedBytes * 8) {
         const byteIndex = bitIndex >>> 3;
         encoded[byteIndex] = encoded[byteIndex]! | (value << (7 - (bitIndex & 7)));
         bitIndex++;
@@ -193,6 +198,22 @@ export function decodeRasterLane(
 
   const data = decodeRasterEcc(encoded, profile, laneIndex);
   return parseRasterEnvelope(data, profile).packet;
+}
+
+export function rasterLaneFillerBit(laneIndex: number, fillerIndex: number): number {
+  if (!Number.isInteger(laneIndex) || laneIndex < 0 || laneIndex >= RASTER_LANE_COUNT) {
+    throw new RangeError("Raster filler lane index is invalid.");
+  }
+  if (!Number.isInteger(fillerIndex) || fillerIndex < 0) {
+    throw new RangeError("Raster filler index is invalid.");
+  }
+  let value = (
+    Math.imul(fillerIndex + 1, 0x45d9f3b) ^
+    Math.imul(laneIndex + 1, 0x9e3779b1) ^
+    0x52f1a7c3
+  ) >>> 0;
+  value = Math.imul(value ^ (value >>> 16), 0x45d9f3b) >>> 0;
+  return (value >>> 31) & 1;
 }
 
 function assertRasterShape(raster: LogicalRaster): void {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { composeRasterFrame, rasterToRgba, type RasterRgbaFixture } from "../shared/raster-grid";
-import { RASTER_PACKET_MAX_BYTES, RASTER_PROFILES } from "../shared/raster-profile";
+import { RASTER_PACKET_MAX_BYTES, getRasterTransportConfig } from "../shared/raster-profile";
 
 interface FixtureResult {
   name: string;
@@ -82,7 +82,8 @@ const packets = Array.from({ length: 4 }, (_, lane) =>
   ),
 );
 const displayTick = 0x5a;
-const logical = composeRasterFrame(packets, RASTER_PROFILES.H1, displayTick);
+const transport = getRasterTransportConfig(24, 1975)!;
+const logical = composeRasterFrame(packets, transport, displayTick);
 const clean = rasterToRgba(logical, 2);
 const fixtures = [
   describe("clean", clean, { kind: "identity" }),
@@ -96,7 +97,7 @@ console.log(
     {
       schemaVersion: 1,
       status: "fixture-only",
-      profile: RASTER_PROFILES.H1.name,
+      transport: transport.name,
       displayTick,
       logicalGrid: { widthModules: logical.size, heightModules: logical.size, moduleScale: 2 },
       fixtures,
