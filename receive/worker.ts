@@ -5,6 +5,7 @@
 
 import wasmUrl from "./wasm-url";
 import { prepareZXingModule, readBarcodes } from "zxing-wasm/reader";
+import type { DecodeJob } from "../shared/worker-pool";
 
 prepareZXingModule({
   overrides: {
@@ -19,18 +20,25 @@ const ctx = self as unknown as {
 };
 
 ctx.onmessage = async (e: MessageEvent) => {
-  const { id, buf, w, h } = e.data as { id: number; buf: ArrayBuffer; w: number; h: number };
+  const { id, buf, w, h, maxSymbols } = e.data as DecodeJob;
   try {
     const img = new ImageData(new Uint8ClampedArray(buf), w, h);
-    const results = await readBarcodes(img, { formats: ["QRCode"], maxNumberOfSymbols: 1 });
-    const r = results.find((x) => x.isValid && x.bytes.length > 0);
-    ctx.postMessage({ id, bytes: r ? r.bytes : null });
+    const decoded = await readBarcodes(img, {
+      formats: ["QRCode"],
+      maxNumberOfSymbols: maxSymbols,
+    });
+    // Copy out of ZXing-owned storage before transferring. Each result gets a
+    // distinct buffer, so transferring one cannot detach another result.
+    const results = decoded
+      .filter((result) => result.isValid && result.bytes.length > 0)
+      .map((result) => Uint8Array.from(result.bytes));
+    ctx.postMessage({ id, results }, results.map((result) => result.buffer));
   } catch {
-    ctx.postMessage({ id, bytes: null });
+    ctx.postMessage({ id, results: [] });
   }
 };
 
 // warm the WASM so the first real frame doesn't pay instantiation
 void readBarcodes(new ImageData(8, 8), { formats: ["QRCode"] })
   .catch(() => undefined)
-  .then(() => ctx.postMessage({ id: -1, bytes: null }));
+  .then(() => ctx.postMessage({ id: -1, results: [] }));

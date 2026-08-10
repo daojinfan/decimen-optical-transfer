@@ -19,7 +19,8 @@ import {
 } from "../shared/progress";
 import { createDecodeWorker } from "./worker-factory";
 import { NoSignalHintTimer } from "../shared/no-signal";
-import { DecodeWorkerPool } from "../shared/worker-pool";
+import { DecodeWorkerPool, type DecodeJob } from "../shared/worker-pool";
+import { ScanModeController } from "../shared/scan-mode";
 import { isSnippet, snippetText } from "../shared/snippet";
 import {
   fnv1a,
@@ -79,7 +80,8 @@ let settingsWired = false;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 
 const noSignal = new NoSignalHintTimer(NO_SIGNAL_FIRST_MS, NO_SIGNAL_DISMISSED_MS);
-const pool = new DecodeWorkerPool(createDecodeWorker, (bytes) => onDecoded(bytes));
+const scanMode = new ScanModeController();
+const pool = new DecodeWorkerPool(createDecodeWorker, onWorkerDecoded);
 const captureTimes: number[] = [];
 const decodeTimes: number[] = [];
 startBtn.onclick = () => void start();
@@ -201,6 +203,7 @@ async function start() {
   );
 
   pool.resize(Number(cfgWorkers.value));
+  scanMode.reset();
   reportCameraSettings();
   void applyCameraExtras();
   if (!settingsWired) {
@@ -301,13 +304,37 @@ function captureFrame() {
   const ctx = grab.getContext("2d", { willReadFrequently: true })!;
   ctx.drawImage(video, 0, 0);
   const img = ctx.getImageData(0, 0, vw, vh);
-  pool.submit({ id: frameId++, buf: img.data.buffer, w: vw, h: vh }, [img.data.buffer]);
+  const request = scanMode.request(performance.now());
+  const submitted = pool.submit(
+    {
+      id: frameId++,
+      buf: img.data.buffer,
+      w: vw,
+      h: vh,
+      maxSymbols: request.maxSymbols,
+      scanMode: request.mode,
+    },
+    [img.data.buffer],
+  );
+  if (submitted) scanMode.recordSubmission(request);
 }
 
-function onDecoded(bytes: Uint8Array) {
-  decodeTimes.push(performance.now());
-  const parsed = parseFrame(bytes);
-  if (!parsed || done) return;
+type ParsedFrame = NonNullable<ReturnType<typeof parseFrame>>;
+
+function onWorkerDecoded(results: Uint8Array[], job: DecodeJob) {
+  const now = performance.now();
+  for (let i = 0; i < results.length; i++) decodeTimes.push(now);
+  const frames: ParsedFrame[] = [];
+  for (const bytes of results) {
+    const parsed = parseFrame(bytes);
+    if (parsed) frames.push(parsed);
+  }
+  scanMode.observe(job.scanMode, frames.map(({ header }) => streamIdentity(header)), now);
+  for (const parsed of frames) onDecoded(parsed);
+}
+
+function onDecoded(parsed: ParsedFrame) {
+  if (done) return;
   const { header, block } = parsed;
   if (noSignal.frameDecoded()) {
     noSignalToast.hidden = true;
