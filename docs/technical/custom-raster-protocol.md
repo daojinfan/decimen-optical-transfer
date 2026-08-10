@@ -74,6 +74,18 @@ deterministic, and covered by golden vectors; they are not encryption.
 \* After the current approximately 15 percent fountain overhead, before camera
 losses and periodic bootstrap frames.
 
+### Sender integration
+
+The sender keeps compatibility QR as the default transport and restores the
+existing S2/M3 profile choice exactly as before. H1 and H2 are separate manual
+experimental choices and are not part of the QR calibration cycle.
+
+For a raster stream, `RasterProfile.fountainBlockBytes` is passed directly to
+`LTEncoder` and `packFrame()`. Every data display tick claims four continuous
+uint32 fountain sequence numbers, one for each lane. The phase tag carries only
+the low eight bits of the independent display tick, so its wrap never resets or
+repeats fountain sequence numbers.
+
 ## Bootstrap and recovery
 
 A full-screen QR bootstrap replaces one raster tick every 60 display ticks. Its

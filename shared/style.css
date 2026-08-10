@@ -898,6 +898,16 @@ details.settings input[type="range"] {
   outline-offset: 2px;
 }
 
+details.settings .transport-picker {
+  margin-top: 10px;
+  background: var(--bg);
+}
+
+details.settings button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .send-shell .stage {
   max-width: 100%;
   overflow: hidden;
