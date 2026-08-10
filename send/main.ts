@@ -13,8 +13,10 @@
 //   handles erasures, and a frame is either decoded whole or discarded.
 
 import QRCode from "qrcode";
+import { packCalibrationFrame } from "../shared/calibration";
 import { fitQrDisplaySize } from "../shared/display";
 import { rasterizeQr } from "../shared/qr-raster";
+import { composeQrGrid, createSequentialBatch } from "../shared/qr-grid";
 import { formatBytes } from "../shared/format";
 import {
   MAX_SOURCE_BLOCKS,
@@ -38,6 +40,21 @@ import {
 import { statusLine } from "../shared/status-line";
 import { requestScreenWakeLock } from "../shared/wake-lock";
 import { wireShareDialog } from "../shared/share-dialog";
+import {
+  matchingTransferProfileId,
+  restoreTransferProfileId,
+  TRANSFER_PROFILE_STORAGE_KEY,
+} from "../shared/send-settings";
+import {
+  TRANSFER_PROFILES,
+  calibrationTotalTicks,
+  calibrationWarmupTicks,
+  getTransferProfile,
+  isTransferProfileId,
+  type QrCodesPerTick,
+  type TransferProfile,
+  type TransferProfileId,
+} from "../shared/transfer-profiles";
 
 const MARGIN = 4; // quiet-zone modules
 const LOOKAHEAD = 3;
@@ -78,6 +95,9 @@ const cfgFps = document.getElementById("cfg-fps") as HTMLSelectElement;
 const cfgBytes = document.getElementById("cfg-bytes") as HTMLSelectElement;
 const cfgEcc = document.getElementById("cfg-ecc") as HTMLSelectElement;
 const cfgSize = document.getElementById("cfg-size") as HTMLInputElement;
+const cfgProfile = document.getElementById("cfg-profile") as HTMLSelectElement;
+const cfgProfileCustom = document.getElementById("cfg-profile-custom") as HTMLOptionElement;
+const toggleCalibration = document.getElementById("toggle-calibration") as HTMLButtonElement;
 
 let selectedFile: {
   name: string;
@@ -88,9 +108,65 @@ let selectedFile: {
 } | null = null;
 let generation = 0; // bumped on every restart; stale loops see it and die
 let resizeDisplay: (() => void) | null = null;
+let codesPerTick: QrCodesPerTick = 1;
+let calibrationRunning = false;
+let lastCalibrationRunId: number | null = null;
 
 const specsLine = statusLine(specs);
 const setStatus = specsLine.setStatus;
+
+function codeModeLabel(count: QrCodesPerTick): "单码" | "四码" {
+  return count === 4 ? "四码" : "单码";
+}
+
+function stopPreviousActivity(): number {
+  generation++;
+  resizeDisplay = null;
+  calibrationRunning = false;
+  toggleCalibration.textContent = "开始校准";
+  return generation;
+}
+
+function persistProfile(id: TransferProfileId): void {
+  try {
+    localStorage.setItem(TRANSFER_PROFILE_STORAGE_KEY, id);
+  } catch {
+    // Private browsing and locked-down embeds may deny storage; transmission still works.
+  }
+}
+
+function setProfile(profile: TransferProfile, persist: boolean): void {
+  codesPerTick = profile.codesPerTick;
+  cfgProfile.value = profile.id;
+  cfgFps.value = String(profile.fps);
+  cfgBytes.value = String(profile.frameBytes);
+  if (persist) persistProfile(profile.id);
+}
+
+function restoreProfile(): void {
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(TRANSFER_PROFILE_STORAGE_KEY);
+  } catch {
+    // Fall through to S2 when storage is unavailable.
+  }
+  setProfile(getTransferProfile(restoreTransferProfileId(stored)), false);
+}
+
+function reconcileManualProfile(): void {
+  const matched = matchingTransferProfileId(
+    Number(cfgFps.value),
+    Number(cfgBytes.value),
+    codesPerTick,
+  );
+  if (matched !== null) {
+    cfgProfile.value = matched;
+    persistProfile(matched);
+    return;
+  }
+  cfgProfileCustom.textContent = `自定义（${codeModeLabel(codesPerTick)}）`;
+  cfgProfile.value = "custom";
+}
 
 /**
  * Errors also hide the stage — a stale QR stream pulsing away under a
@@ -101,6 +177,7 @@ const setStatus = specsLine.setStatus;
  * that setting back up is the fix.
  */
 function showError(message: string): void {
+  stopPreviousActivity();
   setStageFullscreen(false);
   stage.hidden = true;
   showStreamPanels(false);
@@ -109,6 +186,11 @@ function showError(message: string): void {
 
 function currentMode(): "file" | "snippet" {
   return modeInputs.find((input) => input.checked)?.value === "snippet" ? "snippet" : "file";
+}
+
+function idleStatus(): string {
+  if (DEMO) return "请选择演示内容以开始";
+  return currentMode() === "snippet" ? "请粘贴或输入文本以开始" : "请选择文件以开始";
 }
 
 /** The picker reads as state — which file is armed — and the button offers
@@ -127,7 +209,7 @@ function updateFilePicker(): void {
  *  same file can be picked again (change would not fire otherwise) and so a
  *  mode switch does not silently resurrect the stopped stream. */
 function stopTransfer(): void {
-  generation++;
+  stopPreviousActivity();
   selectedFile = null;
   setStageFullscreen(false);
   stage.hidden = true;
@@ -165,7 +247,7 @@ window.addEventListener("keydown", (event) => {
 
 /** Switching what we're sending kills any stream in flight and clears the stage. */
 function applyMode(): void {
-  generation++;
+  stopPreviousActivity();
   selectedFile = null;
   setStageFullscreen(false);
   stage.hidden = true;
@@ -205,24 +287,27 @@ async function startSelection(
   status: string,
   prepare: () => Promise<{ name: string; size: number; packed: PackedOpticalFile }>,
 ): Promise<void> {
-  const selectionGeneration = ++generation;
+  const selectionGeneration = stopPreviousActivity();
   selectedFile = null;
   stage.hidden = true;
   setStatus(status);
+  let prepared: { name: string; size: number; packed: PackedOpticalFile };
   try {
-    const { name, size, packed } = await prepare();
-    if (selectionGeneration !== generation) return;
-    selectedFile = {
-      name,
-      size,
-      payload: packed.container,
-      compression: packed.compression,
-      transmittedSize: packed.transmittedSize,
-    };
-    await startStream(true);
+    prepared = await prepare();
   } catch (error) {
+    if (selectionGeneration !== generation) return;
     showError(error instanceof Error ? error.message : String(error));
+    return;
   }
+  if (selectionGeneration !== generation) return;
+  selectedFile = {
+    name: prepared.name,
+    size: prepared.size,
+    payload: prepared.packed.container,
+    compression: prepared.packed.compression,
+    transmittedSize: prepared.packed.transmittedSize,
+  };
+  await startStream(true);
 }
 
 /** Demo payloads ship in public/, so they sit at the site root beside /send/. */
@@ -268,6 +353,7 @@ async function main() {
   // fewer — so this is a loose guard and packSnippet() remains authoritative.
   snippetText.maxLength = MAX_SNIPPET_BYTES;
   snippetLabel.textContent = `要发送的文本 · 最大 ${MAX_SNIPPET_LABEL}`;
+  restoreProfile();
 
   document.querySelector('.mode-nav a[href="../send/"]')?.setAttribute("aria-current", "page");
   if (DEMO) {
@@ -293,9 +379,24 @@ async function main() {
   }
   applyMode();
   window.addEventListener("resize", () => resizeDisplay?.());
-  for (const el of [cfgFps, cfgBytes, cfgEcc, cfgSize]) {
+  cfgProfile.addEventListener("change", () => {
+    if (!isTransferProfileId(cfgProfile.value)) return;
+    setProfile(getTransferProfile(cfgProfile.value), true);
+    void startStream();
+  });
+  for (const el of [cfgFps, cfgBytes]) {
+    el.addEventListener("change", () => {
+      reconcileManualProfile();
+      void startStream();
+    });
+  }
+  for (const el of [cfgEcc, cfgSize]) {
     el.addEventListener("change", () => void startStream());
   }
+  toggleCalibration.addEventListener("click", () => {
+    if (calibrationRunning) stopCalibration();
+    else void startCalibration();
+  });
   await requestScreenWakeLock();
 }
 
@@ -308,30 +409,116 @@ function scrollStageIntoView() {
   });
 }
 
+type EccLevel = "L" | "M" | "Q" | "H";
+
+interface QrBatchImage {
+  readonly image: ImageData;
+  readonly version: number;
+}
+
+/** Build one display refresh. Each input byte array remains a complete QR with its own margin. */
+function createQrBatchImage(
+  payloads: readonly Uint8Array[],
+  ecc: EccLevel,
+  lockedVersion?: number,
+): QrBatchImage {
+  let version = lockedVersion;
+  const rasters = payloads.map((bytes) => {
+    const qr = QRCode.create(
+      [{ data: bytes, mode: "byte" } as unknown as QRCode.QRCodeSegment],
+      { errorCorrectionLevel: ecc, version, maskPattern: 4 },
+    );
+    version ??= qr.version;
+    return rasterizeQr(qr.modules.size, qr.modules.data, MARGIN);
+  });
+  const grid = composeQrGrid(rasters);
+  return {
+    image: new ImageData(new Uint8ClampedArray(grid.pixels.buffer), grid.size, grid.size),
+    version: version!,
+  };
+}
+
+/** Own the unscaled raster and enlarge it only by a whole physical-pixel module scale. */
+function createCanvasDisplay(displayPx: number, revealStage: boolean) {
+  const staging = document.createElement("canvas");
+  let rasterSize = 0;
+  let scale = 1;
+  let revealed = false;
+
+  const sizeCanvas = () => {
+    if (rasterSize === 0) return;
+    const dpr = window.devicePixelRatio || 1;
+    let cssBudget: number;
+    if (document.body.classList.contains("qr-full")) {
+      cssBudget = Math.min(window.innerWidth, window.innerHeight);
+    } else {
+      const containerWidth =
+        stage.parentElement?.getBoundingClientRect().width ?? window.innerWidth;
+      const stageStyle = getComputedStyle(stage);
+      const horizontalChrome =
+        Number.parseFloat(stageStyle.paddingLeft) +
+        Number.parseFloat(stageStyle.paddingRight) +
+        Number.parseFloat(stageStyle.borderLeftWidth) +
+        Number.parseFloat(stageStyle.borderRightWidth);
+      cssBudget = fitQrDisplaySize(
+        window.innerWidth,
+        window.innerHeight,
+        containerWidth,
+        displayPx,
+        horizontalChrome,
+      );
+    }
+    scale = Math.max(1, Math.floor((cssBudget * dpr) / rasterSize));
+    staging.width = rasterSize;
+    staging.height = rasterSize;
+    canvas.width = rasterSize * scale;
+    canvas.height = rasterSize * scale;
+    canvas.style.width = `${(rasterSize * scale) / dpr}px`;
+    canvas.style.height = `${(rasterSize * scale) / dpr}px`;
+  };
+
+  const setRasterSize = (size: number) => {
+    if (rasterSize === size) return;
+    rasterSize = size;
+    sizeCanvas();
+    resizeDisplay = sizeCanvas;
+    if (revealStage && !revealed) {
+      revealed = true;
+      scrollStageIntoView();
+    }
+  };
+
+  const draw = (image: ImageData) => {
+    setRasterSize(image.width);
+    staging.getContext("2d")!.putImageData(image, 0, 0);
+    const context = canvas.getContext("2d")!;
+    context.imageSmoothingEnabled = false;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(staging, 0, 0, canvas.width, canvas.height);
+  };
+
+  return { draw, setRasterSize };
+}
+
 async function startStream(revealStage = false) {
-  const gen = ++generation;
-  resizeDisplay = null;
-  // Stale until this stream's first frame locks its version and refills them.
+  const gen = stopPreviousActivity();
   showStreamPanels(false);
   if (!selectedFile) {
-    setStatus(
-      currentMode() === "snippet" ? "请粘贴或输入文本以开始" : "请选择文件以开始",
-    );
+    setStageFullscreen(false);
+    stage.hidden = true;
+    setStatus(idleStatus());
     return;
   }
   const { name, size: fileSize, payload, compression, transmittedSize } = selectedFile;
-  if (gen !== generation) return; // superseded while fetching
   const txFps = Number(cfgFps.value);
   const frameBytes = Number(cfgBytes.value);
-  const ecc = cfgEcc.value as "L" | "M" | "Q" | "H";
+  const ecc = cfgEcc.value as EccLevel;
   const displayPx = Number(cfgSize.value);
+  const batchCodeCount = codesPerTick;
 
   const sessionId = (Math.floor(Math.random() * 0xffff) + 1) & 0xffff;
   const blockLen = blockLength(frameBytes);
-  // Keep selectedFile on this path — raising bytes/frame back up is the fix,
-  // and dropping the pick would hide that.
   if (!fitsInOneStream(payload.length, frameBytes)) {
-    // Name a setting that is actually in the dropdown, not the bare minimum.
     const offered = [...cfgBytes.options].map((option) => Number(option.value));
     const suggestion =
       smallestSufficientFrameSize(payload.length, offered) ?? minimumFrameBytes(payload.length);
@@ -353,79 +540,40 @@ async function startStream(revealStage = false) {
     payloadFnv: fnv1a(payload),
   };
 
-  let version: number | undefined; // locked after the first frame
-  let modules = 0;
-  let scale = 1;
-  const staging = document.createElement("canvas");
-  const queue: ImageData[] = [];
+  let version: number | undefined;
   let nextSeq = 0;
+  let streamReady = false;
+  let generatorFailed = false;
+  const queue: ImageData[] = [];
+  const display = createCanvasDisplay(displayPx, revealStage);
   stage.hidden = false;
 
-  const sizeCanvas = () => {
-    const dpr = window.devicePixelRatio || 1;
-    const total = modules + 2 * MARGIN;
-    let cssBudget: number;
-    if (document.body.classList.contains("qr-full")) {
-      // Tap-to-fullscreen: the whole short viewport edge. The display-size
-      // slider and page chrome are deliberately ignored — the point of the
-      // mode is "as big as this device goes".
-      cssBudget = Math.min(window.innerWidth, window.innerHeight);
-    } else {
-      const containerWidth =
-        stage.parentElement?.getBoundingClientRect().width ?? window.innerWidth;
-      const stageStyle = getComputedStyle(stage);
-      const horizontalChrome =
-        Number.parseFloat(stageStyle.paddingLeft) +
-        Number.parseFloat(stageStyle.paddingRight) +
-        Number.parseFloat(stageStyle.borderLeftWidth) +
-        Number.parseFloat(stageStyle.borderRightWidth);
-      cssBudget = fitQrDisplaySize(
-        window.innerWidth,
-        window.innerHeight,
-        containerWidth,
-        displayPx,
-        horizontalChrome,
-      );
-    }
-    scale = Math.max(1, Math.floor((cssBudget * dpr) / total));
-    staging.width = total;
-    staging.height = total;
-    canvas.width = total * scale;
-    canvas.height = total * scale;
-    canvas.style.width = `${(total * scale) / dpr}px`;
-    canvas.style.height = `${(total * scale) / dpr}px`;
-  };
-
-  const makeFrame = (): ImageData => {
-    const bytes = packFrame({ ...header, seq: nextSeq }, encoder.encode(nextSeq));
-    nextSeq++;
-    const qr = QRCode.create([{ data: bytes, mode: "byte" } as unknown as QRCode.QRCodeSegment], {
-      errorCorrectionLevel: ecc,
+  const makeBatch = (): ImageData => {
+    const batch = createSequentialBatch(nextSeq, batchCodeCount, (seq) =>
+      packFrame({ ...header, seq }, encoder.encode(seq)),
+    );
+    nextSeq = batch.nextSeq;
+    const rendered = createQrBatchImage(
+      batch.items.map((item) => item.value),
+      ecc,
       version,
-      maskPattern: 4,
-    });
-    if (version === undefined) {
-      version = qr.version;
-      modules = qr.modules.size;
-      sizeCanvas();
-      resizeDisplay = sizeCanvas;
-      // Scroll only now: before sizeCanvas() the canvas is still 16×16, so the
-      // scroll target would be the wrong height.
-      if (revealStage) scrollStageIntoView();
-      // The stream's parameters live at the bottom of Transfer settings, next
-      // to the knobs that produced them; the status line stays for prose.
+    );
+    version = rendered.version;
+    if (!streamReady) {
+      streamReady = true;
+      display.setRasterSize(rendered.image.width);
+      const matched = matchingTransferProfileId(txFps, frameBytes, batchCodeCount);
+      spec("spec-profile").textContent = matched ?? "自定义";
+      spec("spec-grid").textContent = codeModeLabel(batchCodeCount);
       spec("spec-fps").textContent = `${txFps} 帧/秒`;
-      spec("spec-frame").textContent = `${frameBytes} 字节`;
-      spec("spec-qr").textContent = `V${version} · ECC ${ecc}`;
+      spec("spec-frame").textContent = `${frameBytes} 字节/码`;
+      spec("spec-qr").textContent = `每码版本 V${version} · 纠错 ${ecc}`;
       spec("spec-payload").textContent = `${name} · ${formatBytes(fileSize)}`;
       spec("spec-compression").textContent =
-        compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "无";
-      spec("spec-k").textContent = `K = ${encoder.k}`;
+        compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "无压缩";
+      spec("spec-k").textContent = `数据块数 K = ${encoder.k}`;
       showStreamPanels(true);
-      // The tail of the status line is the door to the share dialog. Built by
-      // hand because setStatus is textContent-only — and the next setStatus
-      // wiping the button out is exactly right.
-      setStatus(`正在发送 ${name} - `);
+      setStatus(`正在发送 ${name}（${matched ?? "自定义"} · ${codeModeLabel(batchCodeCount)}） - `);
       const share = document.createElement("button");
       share.type = "button";
       share.className = "text-button";
@@ -433,28 +581,19 @@ async function startStream(revealStage = false) {
       share.addEventListener("click", openShareDialog);
       specs.append(share);
     }
-    const raster = rasterizeQr(qr.modules.size, qr.modules.data, MARGIN);
-    return new ImageData(new Uint8ClampedArray(raster.pixels.buffer), raster.size, raster.size);
+    return rendered.image;
   };
 
-  /**
-   * Refill the lookahead, generating at most `max` frames per call.
-   *
-   * Called once up front to fill the queue, then once per tick() — the only
-   * thing that drains it. Self-scheduling on `setTimeout(pump, 0)` instead cost
-   * ~250 wake-ups a second doing nothing once the queue was full. Capping at
-   * one frame per tick keeps the amortisation that gave us: a rAF callback
-   * never pays for more than the single frame it just consumed.
-   */
-  let generatorFailed = false;
+  // LOOKAHEAD counts display refresh batches, so an M profile queues 3 grids, not 3 codes.
   const pump = (max = LOOKAHEAD) => {
     if (generatorFailed || gen !== generation) return;
     try {
-      for (let n = 0; n < max && queue.length < LOOKAHEAD; n++) queue.push(makeFrame());
-    } catch (err) {
-      // e.g. frame bytes over capacity for the chosen ECC level
+      for (let count = 0; count < max && queue.length < LOOKAHEAD; count++) {
+        queue.push(makeBatch());
+      }
+    } catch (error) {
       generatorFailed = true;
-      showError(err instanceof Error ? err.message : String(err));
+      showError(error instanceof Error ? error.message : String(error));
     }
   };
   pump();
@@ -462,25 +601,157 @@ async function startStream(revealStage = false) {
   const interval = 1000 / txFps;
   let nextAt = performance.now();
   const tick = (now: number) => {
-    // generatorFailed means no frame will ever be produced again, so stop the
-    // rAF loop rather than spinning on an empty queue until a settings change.
     if (gen !== generation || generatorFailed) return;
     requestAnimationFrame(tick);
     if (now < nextAt) return;
-    const img = queue.shift();
+    const image = queue.shift();
     pump(1);
-    if (!img) {
+    if (!image) {
       nextAt = now + interval;
       return;
     }
-    staging.getContext("2d")!.putImageData(img, 0, 0);
-    const ctx = canvas.getContext("2d")!;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(staging, 0, 0, canvas.width, canvas.height);
+    display.draw(image);
     nextAt += interval;
-    if (now - nextAt > 3 * interval) nextAt = now + interval; // fell behind — don't burst
+    if (now - nextAt > 3 * interval) nextAt = now + interval;
   };
   requestAnimationFrame(tick);
+}
+
+function newCalibrationRunId(): number {
+  let runId: number;
+  if (lastCalibrationRunId === null) {
+    const value = new Uint32Array(1);
+    crypto.getRandomValues(value);
+    runId = value[0]!;
+  } else {
+    runId = (lastCalibrationRunId + 1) >>> 0;
+  }
+  lastCalibrationRunId = runId;
+  return runId;
+}
+
+function stopCalibration(): void {
+  stopPreviousActivity();
+  setStageFullscreen(false);
+  stage.hidden = true;
+  showStreamPanels(false);
+  setStatus(idleStatus());
+}
+
+async function startCalibration(): Promise<void> {
+  const gen = stopPreviousActivity();
+  const runId = newCalibrationRunId();
+  calibrationRunning = true;
+  toggleCalibration.textContent = "停止校准";
+  selectedFile = null;
+  cfgFile.value = "";
+  updateFilePicker();
+  setStageFullscreen(false);
+  stage.hidden = true;
+  showStreamPanels(false);
+
+  let profileIndex = 0;
+  while (gen === generation && calibrationRunning) {
+    const completed = await displayCalibrationProfile(gen, runId, TRANSFER_PROFILES[profileIndex]!);
+    if (!completed) return;
+    profileIndex = (profileIndex + 1) % TRANSFER_PROFILES.length;
+  }
+}
+
+function displayCalibrationProfile(
+  gen: number,
+  runId: number,
+  profile: TransferProfile,
+): Promise<boolean> {
+  const ecc = cfgEcc.value as EccLevel;
+  const display = createCanvasDisplay(Number(cfgSize.value), false);
+  const totalTicks = calibrationTotalTicks(profile);
+  const warmupTicks = calibrationWarmupTicks(profile);
+  const queue: ImageData[] = [];
+  let nextTickToGenerate = 0;
+  let displayedTicks = 0;
+  let version: number | undefined;
+  let generatorFailed = false;
+
+  const makeBatch = (): ImageData => {
+    const tick = nextTickToGenerate++;
+    const payloads = Array.from({ length: profile.codesPerTick }, (_, slot) =>
+      packCalibrationFrame({ runId, profileId: profile.id, tick, slot }),
+    );
+    const rendered = createQrBatchImage(payloads, ecc, version);
+    if (version === undefined) {
+      version = rendered.version;
+      display.setRasterSize(rendered.image.width);
+      spec("spec-profile").textContent = profile.id;
+      spec("spec-grid").textContent = codeModeLabel(profile.codesPerTick);
+      spec("spec-fps").textContent = `${profile.fps} 帧/秒`;
+      spec("spec-frame").textContent = `${profile.frameBytes} 字节/码`;
+      spec("spec-qr").textContent = `每码版本 V${version} · 纠错 ${ecc}`;
+      spec("spec-payload").textContent = "独立校准帧（DCAL）";
+      spec("spec-compression").textContent = "不适用";
+      spec("spec-k").textContent = "不适用";
+      showStreamPanels(true);
+      stage.hidden = false;
+    }
+    return rendered.image;
+  };
+
+  const pump = (max = LOOKAHEAD) => {
+    if (generatorFailed || gen !== generation) return;
+    try {
+      for (
+        let count = 0;
+        count < max && queue.length < LOOKAHEAD && nextTickToGenerate < totalTicks;
+        count++
+      ) {
+        queue.push(makeBatch());
+      }
+    } catch (error) {
+      generatorFailed = true;
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  };
+  pump();
+
+  const interval = 1000 / profile.fps;
+  let nextAt = performance.now();
+  return new Promise((resolve) => {
+    const tick = (now: number) => {
+      if (gen !== generation || generatorFailed) {
+        resolve(false);
+        return;
+      }
+      if (now < nextAt) {
+        requestAnimationFrame(tick);
+        return;
+      }
+      if (displayedTicks === totalTicks) {
+        resolve(true);
+        return;
+      }
+      const image = queue.shift();
+      pump(1);
+      if (!image) {
+        nextAt = now + interval;
+        requestAnimationFrame(tick);
+        return;
+      }
+      display.draw(image);
+      const phase = displayedTicks < warmupTicks ? "预热" : "采样";
+      const phaseTick =
+        phase === "预热" ? displayedTicks + 1 : displayedTicks - warmupTicks + 1;
+      const phaseTotal = phase === "预热" ? warmupTicks : totalTicks - warmupTicks;
+      setStatus(
+        `正在校准 ${profile.id} · ${codeModeLabel(profile.codesPerTick)} · ` +
+          `${phase} ${phaseTick}/${phaseTotal}`,
+      );
+      displayedTicks++;
+      nextAt += interval;
+      if (now - nextAt > 3 * interval) nextAt = now + interval;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
 }
 
 void main();

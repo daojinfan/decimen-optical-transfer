@@ -61,6 +61,18 @@
         <summary>传输设置</summary>
         <div class="row">
           <label>
+            传输档位
+            <select id="cfg-profile">
+              <option value="S1">S1 · 500 字节 · 10 帧/秒 · 单码</option>
+              <option value="S2" selected>S2 · 1465 字节 · 20 帧/秒 · 单码</option>
+              <option value="S3">S3 · 2331 字节 · 30 帧/秒 · 单码</option>
+              <option value="M1">M1 · 500 字节 · 10 帧/秒 · 四码</option>
+              <option value="M2">M2 · 1000 字节 · 15 帧/秒 · 四码</option>
+              <option value="M3">M3 · 1465 字节 · 20 帧/秒 · 四码</option>
+              <option id="cfg-profile-custom" value="custom" disabled hidden>自定义（单码）</option>
+            </select>
+          </label>
+          <label>
             发送帧率
             <!-- Options come from shared/send-settings.ts via htmlTokens() -->
             <select id="cfg-fps">%TX_FPS_OPTIONS%</select>
@@ -79,10 +91,13 @@
             显示尺寸
             <input id="cfg-size" type="range" min="300" max="1200" step="50" value="900" />
           </label>
+          <button id="toggle-calibration" class="secondary-button" type="button">开始校准</button>
         </div>
         <!-- What the knobs above actually produced; filled by main.ts when a
              stream locks its first frame. -->
         <dl class="stream-specs" id="stream-specs" hidden>
+          <div><dt>当前档位</dt><dd id="spec-profile">—</dd></div>
+          <div><dt>显示模式</dt><dd id="spec-grid">—</dd></div>
           <div><dt>发送速率</dt><dd id="spec-fps">—</dd></div>
           <div><dt>帧载荷</dt><dd id="spec-frame">—</dd></div>
           <div><dt>二维码</dt><dd id="spec-qr">—</dd></div>

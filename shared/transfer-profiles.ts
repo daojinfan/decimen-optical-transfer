@@ -3,6 +3,7 @@ export const CALIBRATION_SAMPLE_MS = 2_000;
 export const CALIBRATION_PROFILE_MS = CALIBRATION_WARMUP_MS + CALIBRATION_SAMPLE_MS;
 
 export type TransferProfileId = "S1" | "S2" | "S3" | "M1" | "M2" | "M3";
+export type QrCodesPerTick = 1 | 4;
 
 export interface TransferProfile {
   readonly id: TransferProfileId;
@@ -10,7 +11,7 @@ export interface TransferProfile {
   readonly frameBytes: number;
   /** Display refreshes per second. A multi-code refresh emits `codesPerTick` codes. */
   readonly fps: number;
-  readonly codesPerTick: 1 | 4;
+  readonly codesPerTick: QrCodesPerTick;
 }
 
 /** The canonical profile order used by calibration and future sender/receiver UI. */
