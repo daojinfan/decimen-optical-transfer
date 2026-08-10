@@ -115,8 +115,8 @@ let lastCalibrationRunId: number | null = null;
 const specsLine = statusLine(specs);
 const setStatus = specsLine.setStatus;
 
-function codeModeLabel(count: QrCodesPerTick): "单码" | "四码" {
-  return count === 4 ? "四码" : "单码";
+function codeModeLabel(count: QrCodesPerTick): "单码" | "四码（实验）" {
+  return count === 4 ? "四码（实验）" : "单码";
 }
 
 function stopPreviousActivity(): number {

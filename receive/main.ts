@@ -717,7 +717,7 @@ function buildCalibrationMetrics(container: HTMLElement): Map<string, HTMLElemen
     item.className = "metric";
     const key = document.createElement("div");
     key.className = "k";
-    key.textContent = `${profile.id} · ${profile.codesPerTick === 1 ? "单码" : "四码"}`;
+    key.textContent = `${profile.id} · ${profile.codesPerTick === 1 ? "单码" : "四码（实验）"}`;
     const value = document.createElement("div");
     value.className = "v";
     value.textContent = "等待有效样本";
@@ -784,7 +784,7 @@ function showCalibrationResult(snapshot: CalibrationSessionSnapshot) {
   const selectedMetrics =
     recommendation.metrics ?? snapshot.metrics.find(({ profileId }) => profileId === profile.id)!;
   calibrationRecommendation.textContent =
-    `推荐 ${profile.id} · ${profile.codesPerTick === 1 ? "单码" : "四码"} · ` +
+    `推荐 ${profile.id} · ${profile.codesPerTick === 1 ? "单码" : "四码（实验）"} · ` +
     `预测有效速率 ${(selectedMetrics.predictedEffectiveBytesPerSecond / 1024).toFixed(1)} KB/s`;
 
   const reason =
