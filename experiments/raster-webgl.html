@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Raster WebGL2 contract</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; background: #111418; color: #edf0f2; }
+    body { margin: 24px; max-width: 980px; }
+    h1 { font-size: 22px; }
+    output { display: block; margin: 16px 0; padding: 12px; border-left: 4px solid #87909a; background: #1c2127; white-space: pre-wrap; }
+    output.pass { border-color: #45b36b; }
+    output.fail { border-color: #e45b5b; }
+    canvas { max-width: min(100%, 680px); height: auto; image-rendering: pixelated; border: 1px solid #454c55; }
+  </style>
+</head>
+<body>
+  <h1>WebGL2 raster sampler contract</h1>
+  <output id="result">Running perspective fixture...</output>
+  <canvas id="fixture" width="674" height="674"></canvas>
+  <script type="module" src="./raster-webgl.ts"></script>
+</body>
+</html>
