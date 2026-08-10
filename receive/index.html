@@ -56,7 +56,23 @@
             </div>
           </div>
         </div>
+        <details class="settings diagnostics" id="calibration-panel" style="display: none" open>
+          <summary>校准进度</summary>
+          <div class="metrics" id="calibration-metrics"></div>
+          <div class="note-actions">
+            <button id="calibration-finish" class="secondary-button" type="button">结束并查看结果</button>
+          </div>
+        </details>
         <div id="result"></div>
+        <details class="settings diagnostics" id="calibration-result" style="display: none" open>
+          <summary id="calibration-result-title">校准结果</summary>
+          <div class="done" id="calibration-recommendation"></div>
+          <p class="hint" id="calibration-summary"></p>
+          <div class="metrics" id="calibration-result-metrics"></div>
+          <div class="note-actions">
+            <button id="calibration-result-close" class="secondary-button" type="button">关闭结果</button>
+          </div>
+        </details>
         <dialog class="help-dialog" id="no-signal-dialog" aria-labelledby="no-signal-title">
           <!-- showModal() has to land focus somewhere, and with no autofocus
                it picks the first button — which iOS paints pre-highlighted.

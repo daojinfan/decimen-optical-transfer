@@ -35,6 +35,17 @@ import { statusLine } from "../shared/status-line";
 import { requestScreenWakeLock } from "../shared/wake-lock";
 import { applyAdvancedConstraint, probeCameraCapabilities } from "../shared/platform";
 import { closeOnBackdropClick } from "../shared/dialog";
+import {
+  parseCalibrationFrame,
+  type CalibrationMetrics,
+  type ParsedCalibrationFrame,
+} from "../shared/calibration";
+import { getTransferProfile, TRANSFER_PROFILES } from "../shared/transfer-profiles";
+import {
+  ReceiveCalibrationSession,
+  type CalibrationEndReason,
+  type CalibrationSessionSnapshot,
+} from "./calibration-session";
 
 const startBtn = document.getElementById("start") as HTMLButtonElement;
 const video = document.getElementById("video") as HTMLVideoElement;
@@ -56,6 +67,14 @@ const cameraActual = document.getElementById("camera-actual")!;
 const noSignalToast = document.getElementById("no-signal")!;
 const noSignalDialog = document.getElementById("no-signal-dialog") as HTMLDialogElement;
 const noSignalTips = document.getElementById("no-signal-tips")!;
+const calibrationPanel = document.getElementById("calibration-panel") as HTMLDetailsElement;
+const calibrationMetrics = document.getElementById("calibration-metrics")!;
+const calibrationFinish = document.getElementById("calibration-finish") as HTMLButtonElement;
+const calibrationResult = document.getElementById("calibration-result") as HTMLDetailsElement;
+const calibrationRecommendation = document.getElementById("calibration-recommendation")!;
+const calibrationSummary = document.getElementById("calibration-summary")!;
+const calibrationResultMetrics = document.getElementById("calibration-result-metrics")!;
+const calibrationResultClose = document.getElementById("calibration-result-close") as HTMLButtonElement;
 const metric = (id: string) => document.getElementById(id)!;
 
 // Nothing has decoded in this long → the sender is almost certainly too dense
@@ -79,8 +98,9 @@ let done = false;
 let settingsWired = false;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 
-const noSignal = new NoSignalHintTimer(NO_SIGNAL_FIRST_MS, NO_SIGNAL_DISMISSED_MS);
+let noSignal = new NoSignalHintTimer(NO_SIGNAL_FIRST_MS, NO_SIGNAL_DISMISSED_MS);
 const scanMode = new ScanModeController();
+const calibration = new ReceiveCalibrationSession(scanMode);
 const pool = new DecodeWorkerPool(createDecodeWorker, onWorkerDecoded);
 const captureTimes: number[] = [];
 const decodeTimes: number[] = [];
@@ -92,6 +112,8 @@ startBtn.onclick = () => void start();
 document.querySelector('.mode-nav a[href="../receive/"]')?.setAttribute("aria-current", "page");
 
 const { setStatus, showError } = statusLine(stats);
+const calibrationMetricValues = buildCalibrationMetrics(calibrationMetrics);
+const calibrationResultMetricValues = buildCalibrationMetrics(calibrationResultMetrics);
 
 // The toast asks one question; the answers live in the dialog. The tip list is
 // built here rather than in the HTML so its numbers stay tied to the shared
@@ -117,6 +139,14 @@ closeOnBackdropClick(noSignalDialog);
 // close fires on the button, Esc, the backdrop, and the programmatic close
 // when a frame finally decodes — all of them mean the advice has been seen.
 noSignalDialog.addEventListener("close", dismissNoSignal);
+
+calibrationFinish.addEventListener("click", () => {
+  if (!calibration.isRunning) return;
+  finishCalibration(performance.now(), "manual");
+});
+calibrationResultClose.addEventListener("click", () => {
+  calibrationResult.style.display = "none";
+});
 
 function dismissNoSignal() {
   noSignalToast.hidden = true;
@@ -326,21 +356,38 @@ function onWorkerDecoded(results: Uint8Array[], job: DecodeJob) {
   for (let i = 0; i < results.length; i++) decodeTimes.push(now);
   const frames: ParsedFrame[] = [];
   for (const bytes of results) {
+    const calibrationFrame = parseCalibrationFrame(bytes);
+    if (calibrationFrame) {
+      onCalibrationDecoded(calibrationFrame, now);
+      continue;
+    }
     const parsed = parseFrame(bytes);
-    if (parsed) frames.push(parsed);
+    if (parsed) {
+      if (calibration.isRunning) finishCalibration(now, "file-frame");
+      frames.push(parsed);
+    }
   }
   scanMode.observe(job.scanMode, frames.map(({ header }) => streamIdentity(header)), now);
   for (const parsed of frames) onDecoded(parsed);
 }
 
+function onCalibrationDecoded(frame: ParsedCalibrationFrame, now: number) {
+  if (done) return;
+  const outcome = calibration.ingest(frame, now);
+  if (outcome.started) {
+    suppressNoSignalHint();
+    calibrationResult.style.display = "none";
+    calibrationPanel.style.display = "block";
+    setStatus("已进入接收端校准，正在测量六档传输配置...");
+  }
+  if (outcome.snapshot.phase === "running") renderCalibrationProgress(outcome.snapshot);
+  else if (outcome.completed) showCalibrationResult(outcome.snapshot);
+}
+
 function onDecoded(parsed: ParsedFrame) {
   if (done) return;
   const { header, block } = parsed;
-  if (noSignal.frameDecoded()) {
-    noSignalToast.hidden = true;
-    // The dialog's premise ("nothing decoded") just became false mid-read.
-    if (noSignalDialog.open) noSignalDialog.close();
-  }
+  markSignalDecoded();
   // streamIdentity() covers every header field that has to hold constant, not
   // just the session id — see the note on it in protocol.ts.
   const identity = streamIdentity(header);
@@ -635,7 +682,11 @@ function updateStats() {
   const perSecond = (a: number[]) => a.length / (STATS_WINDOW_MS / 1000);
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
-  if (noSignal.tick(now)) showNoSignalHint();
+  if (calibration.isRunning) {
+    const snapshot = calibration.tick(now);
+    if (snapshot.phase === "complete") showCalibrationResult(snapshot);
+    else renderCalibrationProgress(snapshot);
+  } else if (noSignal.tick(now)) showNoSignalHint();
   if (!decoder) return;
   const elapsed = (now - startTs) / 1000;
   updateProgressEstimate();
@@ -645,4 +696,128 @@ function updateStats() {
   metric("m-k").textContent = String(decoder.k);
   metric("m-block").textContent = `${decoder.blockLen} B`;
   metric("m-payload").textContent = `${Math.round(decoder.totalLen / 1024)} KB`;
+}
+
+function markSignalDecoded() {
+  if (!noSignal.frameDecoded()) return;
+  noSignalToast.hidden = true;
+  // The dialog's premise ("nothing decoded") just became false mid-read.
+  if (noSignalDialog.open) noSignalDialog.close();
+}
+
+function suppressNoSignalHint() {
+  noSignalToast.hidden = true;
+  if (noSignalDialog.open) noSignalDialog.close();
+}
+
+function buildCalibrationMetrics(container: HTMLElement): Map<string, HTMLElement> {
+  const values = new Map<string, HTMLElement>();
+  for (const profile of TRANSFER_PROFILES) {
+    const item = document.createElement("div");
+    item.className = "metric";
+    const key = document.createElement("div");
+    key.className = "k";
+    key.textContent = `${profile.id} · ${profile.codesPerTick === 1 ? "单码" : "四码"}`;
+    const value = document.createElement("div");
+    value.className = "v";
+    value.textContent = "等待有效样本";
+    item.append(key, value);
+    container.append(item);
+    values.set(profile.id, value);
+  }
+  return values;
+}
+
+function renderCalibrationMetrics(
+  metrics: readonly CalibrationMetrics[],
+  values: ReadonlyMap<string, HTMLElement>,
+) {
+  for (const item of metrics) {
+    const value = values.get(item.profileId)!;
+    if (item.uniqueCodes === 0) {
+      value.textContent = item.runCount > 0 ? "预热中或暂无有效样本" : "等待有效样本";
+      continue;
+    }
+    const gap = Number.isFinite(item.maxNoFrameGapSeconds)
+      ? `${item.maxNoFrameGapSeconds.toFixed(2)} 秒`
+      : "无样本";
+    value.replaceChildren(
+      `有效码率 ${item.uniqueCodesPerSecond.toFixed(1)} 码/秒`,
+      document.createElement("br"),
+      `成功率 ${(item.successRate * 100).toFixed(0)}%`,
+      document.createElement("br"),
+      `最大空窗 ${gap}`,
+    );
+  }
+}
+
+function renderCalibrationProgress(snapshot: CalibrationSessionSnapshot) {
+  renderCalibrationMetrics(snapshot.metrics, calibrationMetricValues);
+  progressEl.style.display = "block";
+  progressStatus.style.display = "flex";
+  progressEl.setAttribute("aria-label", "校准进度");
+  const profileProgress = (snapshot.sampledProfiles / TRANSFER_PROFILES.length) * 100;
+  const timeProgress = (snapshot.elapsedMs / snapshot.timeoutMs) * 100;
+  const percent = Math.min(99, Math.max(profileProgress, timeProgress));
+  bar.style.width = `${percent.toFixed(1)}%`;
+  progressEl.setAttribute("aria-valuenow", String(Math.floor(percent)));
+  progressLabel.textContent = `校准 ${snapshot.sampledProfiles}/6 档`;
+  const secondsLeft = Math.max(0, Math.ceil((snapshot.timeoutMs - snapshot.elapsedMs) / 1_000));
+  etaLabel.textContent = `最长等待还剩 ${secondsLeft} 秒`;
+}
+
+function finishCalibration(now: number, reason: Exclude<CalibrationEndReason, "all-profiles" | "timeout">) {
+  const snapshot = calibration.finish(now, reason);
+  if (snapshot.phase === "complete") showCalibrationResult(snapshot);
+}
+
+function showCalibrationResult(snapshot: CalibrationSessionSnapshot) {
+  const recommendation = snapshot.recommendation;
+  if (!recommendation) return;
+  calibrationPanel.style.display = "none";
+  noSignal = new NoSignalHintTimer(NO_SIGNAL_FIRST_MS, NO_SIGNAL_DISMISSED_MS);
+  noSignal.cameraStarted(performance.now());
+  restoreTransferProgress();
+  renderCalibrationMetrics(snapshot.metrics, calibrationResultMetricValues);
+
+  const profile = getTransferProfile(recommendation.profileId);
+  const selectedMetrics =
+    recommendation.metrics ?? snapshot.metrics.find(({ profileId }) => profileId === profile.id)!;
+  calibrationRecommendation.textContent =
+    `推荐 ${profile.id} · ${profile.codesPerTick === 1 ? "单码" : "四码"} · ` +
+    `预测有效速率 ${(selectedMetrics.predictedEffectiveBytesPerSecond / 1024).toFixed(1)} KB/s`;
+
+  const reason =
+    snapshot.endReason === "all-profiles"
+      ? "已完成完整校准周期，六档均取得有效样本。"
+      : snapshot.endReason === "timeout"
+        ? "已达到 30 秒等待上限。"
+        : snapshot.endReason === "file-frame"
+          ? "已检测到正式文件帧，校准已结束并继续接收。"
+          : "已按你的操作结束校准。";
+  calibrationSummary.textContent =
+    reason +
+    (recommendation.reason === "fallback"
+      ? " 校准数据未达到可靠阈值，已明确回退到 S2。"
+      : " 推荐结果来自本次实测。") +
+    " 摄像头保持运行，可直接扫描文件。";
+  calibrationResult.open = true;
+  calibrationResult.style.display = "block";
+  setStatus("校准已结束，摄像头正在继续搜索文件流...");
+}
+
+function restoreTransferProgress() {
+  progressEl.setAttribute("aria-label", "传输恢复进度");
+  if (decoder) {
+    progressEl.style.display = "block";
+    progressStatus.style.display = "flex";
+    updateProgressEstimate();
+    return;
+  }
+  progressEl.style.display = "none";
+  progressStatus.style.display = "none";
+  bar.style.width = "0%";
+  progressEl.setAttribute("aria-valuenow", "0");
+  progressLabel.textContent = "0% · 0 帧";
+  etaLabel.textContent = "正在估算时间...";
 }
