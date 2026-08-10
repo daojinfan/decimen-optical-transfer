@@ -109,13 +109,28 @@ fps * 4 * blockLen * (dataTicks / cycleTicks) / 1.15
 `rasterTransportMetrics(config)` computes this from the same integer tick plan
 used by `RasterSchedule(config)`.
 
+The sender samples `requestAnimationFrame` timestamps to estimate the physical
+refresh period. When the refresh rate is an integer multiple of the requested
+rate, each raster is held for that exact number of effective refreshes (2 at
+30 FPS, 3 at 20 FPS, and 4 at 15 FPS on a 60 Hz display). Fractional or
+non-standard refresh ratios use an absolute-time fallback that retains phase
+instead of accumulating callback jitter. A missed rAF callback counts as the
+number of physical refreshes covered by its timestamp gap.
+
+Raster rendering remains three frames ahead, but the speculative queue does
+not own the transport clock. `displayTick` and fountain sequence state commit
+only after the prepared image has been drawn to the canvas. An empty queue or
+a missed callback therefore delays the next logical frame without skipping
+sequence numbers or bootstrap ticks.
+
 ## API migration
 
 New sender/receiver integrations should:
 
 1. resolve settings with `getRasterTransportConfig()`;
 2. advertise them with `packRasterBootstrap(config, sessionId, epoch)`;
-3. construct `RasterSchedule(config)`;
+3. construct `CommittedRasterSchedule(config)` for a lookahead sender, or
+   `RasterSchedule(config)` when ticks are generated only at submission time;
 4. use the same config with envelope, ECC, and grid encode/decode functions.
 
 Existing no-argument `RasterSchedule`, `RASTER_PROFILES.H1/H2`, and v1 parse
