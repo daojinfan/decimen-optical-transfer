@@ -6,6 +6,7 @@ import { parseRasterPackets, type ParsedRasterPacket } from "./raster-receive";
 import type {
   RasterWorkerFrameJob,
   RasterWorkerFrameResult,
+  RasterWorkerConfig,
   RasterWorkerLockJob,
 } from "./raster-worker";
 
@@ -14,10 +15,19 @@ export type RasterFrameRoute = "qr" | "raster" | "drop";
 export interface RasterClientDiagnostics {
   readonly state: string;
   readonly profileName: string | undefined;
+  readonly configLabel: string | undefined;
   readonly laneSuccess: number;
   readonly rsRejected: number;
   readonly phaseRejected: number;
+  readonly configRejected: number;
+  readonly packetRejected: number;
   readonly relockCount: number;
+}
+
+export interface RasterPacketGateResult {
+  readonly packets: ParsedRasterPacket[];
+  readonly streamKey: string | undefined;
+  readonly rejected: number;
 }
 
 export class RasterReceiveClient {
@@ -29,17 +39,25 @@ export class RasterReceiveClient {
   private laneSuccess = 0;
   private rsRejected = 0;
   private phaseRejected = 0;
+  private configRejected = 0;
+  private packetRejected = 0;
+  private streamKey: string | undefined;
 
   constructor(private readonly onPackets: (frames: ParsedRasterPacket[], now: number) => void) {}
 
   get diagnostics(): RasterClientDiagnostics {
     const snapshot = this.lockState.snapshot;
+    const bootstrap = this.lockState.activeBootstrap;
     return {
       state: snapshot.state,
       profileName: snapshot.profileName,
+      configLabel: bootstrap === undefined ? undefined :
+        `${bootstrap.fps}帧/秒 · ${bootstrap.blockLen}字节/路 · RS×${bootstrap.codec.rsCodewords}`,
       laneSuccess: this.laneSuccess,
       rsRejected: this.rsRejected,
       phaseRejected: this.phaseRejected,
+      configRejected: this.configRejected,
+      packetRejected: this.packetRejected,
       relockCount: snapshot.relockCount,
     };
   }
@@ -51,6 +69,7 @@ export class RasterReceiveClient {
     now: number,
   ): void {
     this.lockState.observeBootstrap(bootstrap, quadrilateral, now);
+    this.streamKey = undefined;
     this.destroyWorker();
     const generation = ++this.workerGeneration;
     const worker = createRasterWorker();
@@ -65,7 +84,8 @@ export class RasterReceiveClient {
       this.busy = false;
       this.lockState.observeRasterFailure("locator", performance.now());
     };
-    const message: RasterWorkerLockJob = { type: "lock", quadrilateral, qrVersion };
+    const config = workerConfig(bootstrap);
+    const message: RasterWorkerLockJob = { type: "lock", quadrilateral, qrVersion, config };
     worker.postMessage(message);
   }
 
@@ -88,7 +108,7 @@ export class RasterReceiveClient {
       buf: image.data.buffer,
       w: image.width,
       h: image.height,
-      profileId: bootstrap.profile.id,
+      config: workerConfig(bootstrap),
     };
     this.busy = true;
     this.worker.postMessage(job, [image.data.buffer]);
@@ -101,6 +121,9 @@ export class RasterReceiveClient {
     this.laneSuccess = 0;
     this.rsRejected = 0;
     this.phaseRejected = 0;
+    this.configRejected = 0;
+    this.packetRejected = 0;
+    this.streamKey = undefined;
   }
 
   private handleResult(frame: RasterWorkerFrameResult): void {
@@ -110,13 +133,21 @@ export class RasterReceiveClient {
     this.rsRejected += frame.rsRejected;
     this.phaseRejected += frame.phaseRejected;
     let failure: RasterFailureKind | undefined;
-    if (frame.locatorRejected) failure = "locator";
+    if (frame.configRejected) {
+      this.configRejected += frame.configRejected;
+      failure = "config";
+    } else if (frame.locatorRejected) failure = "locator";
     else if (frame.phaseRejected) failure = "phase";
     else if (frame.referenceRejected) failure = "reference";
+    const bootstrap = this.lockState.activeBootstrap;
+    if (bootstrap === undefined) return;
+    const gated = gateRasterPackets(parseRasterPackets(frame.packets), bootstrap, this.streamKey);
+    this.streamKey = gated.streamKey;
+    this.packetRejected += gated.rejected;
+    if (gated.rejected > 0 && failure === undefined) failure = "packet";
     if (failure) this.lockState.observeRasterFailure(failure, now);
     else this.lockState.observeRasterSuccess(now);
-    const parsed = parseRasterPackets(frame.packets);
-    if (parsed.length > 0) this.onPackets(parsed, now);
+    if (gated.packets.length > 0) this.onPackets(gated.packets, now);
   }
 
   private destroyWorker(): void {
@@ -126,4 +157,42 @@ export class RasterReceiveClient {
     this.busy = false;
     this.probeCounter = 0;
   }
+}
+
+function workerConfig(bootstrap: RasterBootstrap): RasterWorkerConfig {
+  return {
+    profileId: bootstrap.profile.id,
+    fps: bootstrap.fps,
+    blockLen: bootstrap.blockLen,
+    codec: bootstrap.codec,
+  };
+}
+
+function streamIdentityKey(packet: ParsedRasterPacket): string {
+  const h = packet.header;
+  return `${h.sessionId}:${h.k}:${h.blockLen}:${h.totalLen}:${h.payloadFnv}`;
+}
+
+export function gateRasterPackets(
+  candidates: readonly ParsedRasterPacket[],
+  bootstrap: RasterBootstrap,
+  streamKey: string | undefined,
+): RasterPacketGateResult {
+  const packets: ParsedRasterPacket[] = [];
+  let rejected = 0;
+  let nextStreamKey = streamKey;
+  for (const packet of candidates) {
+    if (packet.header.blockLen !== bootstrap.blockLen || packet.header.sessionId !== bootstrap.sessionId) {
+      rejected++;
+      continue;
+    }
+    const identity = streamIdentityKey(packet);
+    if (nextStreamKey === undefined) nextStreamKey = identity;
+    if (nextStreamKey !== identity) {
+      rejected++;
+      continue;
+    }
+    packets.push(packet);
+  }
+  return { packets, streamKey: nextStreamKey, rejected };
 }

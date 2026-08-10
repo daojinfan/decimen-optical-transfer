@@ -828,7 +828,7 @@ function updateStats() {
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
   metric("m-mode").textContent = fixedRoi.active ? "固定四区" : "全帧搜索";
   const raster = rasterClient?.diagnostics;
-  metric("m-raster-profile").textContent = raster?.profileName ?? "—";
+  metric("m-raster-profile").textContent = raster?.configLabel ?? "—";
   metric("m-raster-lanes").textContent = `${raster?.laneSuccess ?? 0}/4`;
   metric("m-raster-rs").textContent = String(raster?.rsRejected ?? 0);
   metric("m-raster-phase").textContent = String(raster?.phaseRejected ?? 0);
