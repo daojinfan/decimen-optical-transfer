@@ -15,10 +15,13 @@ import {
 } from "../shared/raster-profile";
 import {
   RasterSampler,
-  qrModulesForVersion,
   type RasterQuadrilateral,
   type RasterSampleDiagnostics,
 } from "../shared/raster-sampler";
+import {
+  RASTER_BOOTSTRAP_QR_MODULES,
+  RASTER_BOOTSTRAP_QR_VERSION,
+} from "../shared/raster-bootstrap-display";
 
 export interface RasterWorkerFrameResult {
   readonly type: "frame";
@@ -156,7 +159,11 @@ if (workerScope) {
   workerScope.onmessage = (event) => {
     const job = event.data;
     if (job.type === "lock") {
-      processor.lock(job.quadrilateral, qrModulesForVersion(job.qrVersion));
+      if (job.qrVersion === RASTER_BOOTSTRAP_QR_VERSION) {
+        processor.lock(job.quadrilateral, RASTER_BOOTSTRAP_QR_MODULES);
+      } else {
+        processor.reset();
+      }
       return;
     }
     if (job.type === "reset") { processor.reset(); return; }

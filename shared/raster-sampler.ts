@@ -11,10 +11,14 @@ import {
   RASTER_LANE_MODULES,
   RASTER_CENTER_GAP_MODULES,
 } from "./raster-profile";
+import {
+  RASTER_BOOTSTRAP_QR_MODULES,
+  RASTER_BOOTSTRAP_QR_QUIET_MODULES,
+} from "./raster-bootstrap-display";
 
 /** The QR detector reports the black QR square. The display adds this quiet
  * zone around it, while the raster has the same four-module outer margin. */
-export const RASTER_QR_QUIET_ZONE_MODULES = 4;
+export const RASTER_QR_QUIET_ZONE_MODULES = RASTER_BOOTSTRAP_QR_QUIET_MODULES;
 export const RASTER_LOCATOR_SEARCH_MODULES = 3;
 
 export interface RasterQuadrilateral {
@@ -296,6 +300,9 @@ export class RasterSampler implements RasterSamplerContract {
     this.trackingThreshold = undefined;
   }
   lockBootstrap(quadrilateral: RasterQuadrilateral, qrModules: number): void {
+    if (qrModules !== RASTER_BOOTSTRAP_QR_MODULES) {
+      throw new RangeError(`Raster bootstrap QR must use ${RASTER_BOOTSTRAP_QR_MODULES} modules.`);
+    }
     this.quadrilateral = cloneQuadrilateral(quadrilateral);
     this.sourceBounds = bootstrapQrRasterBounds(qrModules);
     this.trackingThreshold = undefined;

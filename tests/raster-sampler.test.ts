@@ -25,6 +25,12 @@ import {
 import { decodeSampledRaster } from "../receive/raster-worker.ts";
 import { packRasterBootstrap } from "../shared/raster-bootstrap.ts";
 import { rasterizeQr } from "../shared/qr-raster.ts";
+import {
+  RASTER_BOOTSTRAP_QR_MASK_PATTERN,
+  RASTER_BOOTSTRAP_QR_MODULES,
+  RASTER_BOOTSTRAP_QR_QUIET_MODULES,
+  RASTER_BOOTSTRAP_QR_VERSION,
+} from "../shared/raster-bootstrap-display.ts";
 
 const require = createRequire(import.meta.url);
 const wasmPath = require.resolve("zxing-wasm/reader/zxing_reader.wasm");
@@ -113,9 +119,18 @@ test("real ZXing bootstrap position initializes the following 304 raster", async
   const payload = packRasterBootstrap(RASTER_PROFILES.H1, 0xdec1, 7);
   const qr = QRCode.create(
     [{ data: payload, mode: "byte" } as unknown as QRCode.QRCodeSegment],
-    { errorCorrectionLevel: "L", version: 1, maskPattern: 4 },
+    {
+      errorCorrectionLevel: "L",
+      version: RASTER_BOOTSTRAP_QR_VERSION,
+      maskPattern: RASTER_BOOTSTRAP_QR_MASK_PATTERN,
+    },
   );
-  const source = rasterizeQr(qr.modules.size, qr.modules.data, 4);
+  assert.equal(qr.modules.size, RASTER_BOOTSTRAP_QR_MODULES);
+  const source = rasterizeQr(
+    qr.modules.size,
+    qr.modules.data,
+    RASTER_BOOTSTRAP_QR_QUIET_MODULES,
+  );
   const pixels = new Uint32Array(displaySize ** 2);
   for (let y = 0; y < displaySize; y++) {
     const sourceY = Math.floor(y * source.size / displaySize);
@@ -134,6 +149,10 @@ test("real ZXing bootstrap position initializes the following 304 raster", async
   assert.equal(decoded[0]!.isValid, true);
   assert.deepEqual(decoded[0]!.bytes, payload);
   const sampler = new RasterSampler();
+  assert.throws(
+    () => sampler.lockBootstrap(decoded[0]!.position, RASTER_BOOTSTRAP_QR_MODULES + 4),
+    /must use 21 modules/,
+  );
   sampler.lockBootstrap(decoded[0]!.position, qrModulesForVersion(Number(decoded[0]!.version)));
   const sampled = sampler.sample(rasterToRgba(logical, 2));
   assert.ok(sampled, `sampler diagnostics: ${JSON.stringify(sampler.diagnostics)}`);

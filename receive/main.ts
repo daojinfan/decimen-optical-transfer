@@ -52,6 +52,7 @@ import {
   type CalibrationSessionSnapshot,
 } from "./calibration-session";
 import type { RasterBootstrap } from "../shared/raster-bootstrap";
+import { RASTER_BOOTSTRAP_QR_VERSION } from "../shared/raster-bootstrap-display";
 import type { RasterReceiveClient } from "./raster-client";
 import type { ParsedRasterPacket } from "./raster-receive";
 
@@ -444,7 +445,7 @@ async function onWorkerDecoded(results: DecodeResult[], job: DecodeJob) {
     }
     if (bootstrap) {
       const qrVersion = (result as DecodeResult & { qrVersion?: number }).qrVersion;
-      if (qrVersion === undefined) continue;
+      if (qrVersion !== RASTER_BOOTSTRAP_QR_VERSION) continue;
       void activateRaster(bootstrap, result.position, qrVersion, now);
       continue;
     }
