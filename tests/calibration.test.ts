@@ -210,14 +210,14 @@ test("qualification boundaries implement all three approved gates exactly", () =
       result("S1", {
         successRate: 0.3,
         uniqueCodesPerSecond: 2,
-        maxNoFrameGapSeconds: 1.499,
+        maxNoFrameGapSeconds: 1.5,
       }),
     ),
     true,
   );
   assert.equal(passesCalibrationThresholds(result("S1", { successRate: 0.299 })), false);
   assert.equal(passesCalibrationThresholds(result("S1", { uniqueCodesPerSecond: 1.999 })), false);
-  assert.equal(passesCalibrationThresholds(result("S1", { maxNoFrameGapSeconds: 1.5 })), false);
+  assert.equal(passesCalibrationThresholds(result("S1", { maxNoFrameGapSeconds: 1.501 })), false);
 });
 
 test("a faster high profile needs a full 15 percent gain over a steadier low profile", () => {
@@ -252,6 +252,26 @@ test("hysteresis does not demote to a lower profile that is less stable", () => 
     predictedEffectiveBytesPerSecond: 11_000,
   });
   assert.equal(recommendTransferProfile([low, high]).profileId, "S3");
+});
+
+test("hysteresis never moves back above the profile selected by an earlier demotion", () => {
+  const initial = result("M3", {
+    successRate: 0.5,
+    predictedEffectiveBytesPerSecond: 11_000,
+  });
+  const firstLower = result("S2", {
+    successRate: 0.7,
+    predictedEffectiveBytesPerSecond: 10_000,
+  });
+  const laterButNominallyHigher = result("S3", {
+    successRate: 0.8,
+    predictedEffectiveBytesPerSecond: 9_900,
+  });
+
+  assert.equal(
+    recommendTransferProfile([initial, firstLower, laterButNominallyHigher]).profileId,
+    "S2",
+  );
 });
 
 test("all failed or absent measurements fall back to S2", () => {

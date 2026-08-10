@@ -272,7 +272,7 @@ export function passesCalibrationThresholds(metrics: CalibrationMetrics): boolea
   return (
     metrics.successRate >= MIN_CALIBRATION_SUCCESS_RATE &&
     metrics.uniqueCodesPerSecond >= MIN_CALIBRATION_CODES_PER_SECOND &&
-    metrics.maxNoFrameGapSeconds < MAX_CALIBRATION_GAP_SECONDS
+    metrics.maxNoFrameGapSeconds <= MAX_CALIBRATION_GAP_SECONDS
   );
 }
 
@@ -308,21 +308,14 @@ export function recommendTransferProfile(
     (a, b) => b.predictedEffectiveBytesPerSecond - a.predictedEffectiveBytesPerSecond,
   );
   let selected = passing[0]!;
-  const selectedNominal = () => nominalEffectiveBytesPerSecond(getTransferProfile(selected.profileId));
 
-  const lowerProfiles = passing
-    .slice(1)
-    .filter(
-      (candidate) =>
-        nominalEffectiveBytesPerSecond(getTransferProfile(candidate.profileId)) < selectedNominal(),
-    )
-    .sort(
-      (a, b) =>
-        nominalEffectiveBytesPerSecond(getTransferProfile(b.profileId)) -
-        nominalEffectiveBytesPerSecond(getTransferProfile(a.profileId)),
-  );
+  for (const lower of passing.slice(1)) {
+    const selectedNominal = nominalEffectiveBytesPerSecond(
+      getTransferProfile(selected.profileId),
+    );
+    const lowerNominal = nominalEffectiveBytesPerSecond(getTransferProfile(lower.profileId));
+    if (lowerNominal >= selectedNominal) continue;
 
-  for (const lower of lowerProfiles) {
     const upgradeThreshold =
       lower.predictedEffectiveBytesPerSecond * (1 + PROFILE_UPGRADE_MIN_GAIN);
     if (
