@@ -23,11 +23,37 @@ export interface DecodeJob {
   h: number;
   maxSymbols: 1 | 4;
   scanMode: ScanMode;
+  /** Present when the image is a crop from one locked QR region. */
+  region?: DecodeRegionJob;
+}
+
+export interface DecodePoint {
+  x: number;
+  y: number;
+}
+
+export interface DecodePosition {
+  topLeft: DecodePoint;
+  topRight: DecodePoint;
+  bottomLeft: DecodePoint;
+  bottomRight: DecodePoint;
+}
+
+export interface DecodeResult {
+  bytes: Uint8Array;
+  position: DecodePosition;
+}
+
+export interface DecodeRegionJob {
+  generation: number;
+  index: number;
+  originX: number;
+  originY: number;
 }
 
 interface DecodeMessage {
   id: number;
-  results: Uint8Array[];
+  results: DecodeResult[];
 }
 
 export class DecodeWorkerPool {
@@ -37,7 +63,7 @@ export class DecodeWorkerPool {
 
   constructor(
     private readonly create: () => PoolWorker,
-    private readonly onDecoded: (results: Uint8Array[], job: DecodeJob) => void,
+    private readonly onDecoded: (results: DecodeResult[], job: DecodeJob) => void,
   ) {}
 
   get size(): number {

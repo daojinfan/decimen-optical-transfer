@@ -1,4 +1,4 @@
-export type ScanMode = "single" | "probe" | "multi" | "calibration";
+export type ScanMode = "single" | "probe" | "multi" | "calibration" | "roi";
 
 export interface ScanRequest {
   mode: ScanMode;

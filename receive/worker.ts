@@ -5,7 +5,7 @@
 
 import wasmUrl from "./wasm-url";
 import { prepareZXingModule, readBarcodes } from "zxing-wasm/reader";
-import type { DecodeJob } from "../shared/worker-pool";
+import type { DecodeJob, DecodePosition, DecodeResult } from "../shared/worker-pool";
 
 prepareZXingModule({
   overrides: {
@@ -29,10 +29,18 @@ ctx.onmessage = async (e: MessageEvent) => {
     });
     // Copy out of ZXing-owned storage before transferring. Each result gets a
     // distinct buffer, so transferring one cannot detach another result.
-    const results = decoded
+    const results: DecodeResult[] = decoded
       .filter((result) => result.isValid && result.bytes.length > 0)
-      .map((result) => Uint8Array.from(result.bytes));
-    ctx.postMessage({ id, results }, results.map((result) => result.buffer));
+      .map((result) => ({
+        bytes: Uint8Array.from(result.bytes),
+        position: {
+          topLeft: { ...result.position.topLeft },
+          topRight: { ...result.position.topRight },
+          bottomLeft: { ...result.position.bottomLeft },
+          bottomRight: { ...result.position.bottomRight },
+        } satisfies DecodePosition,
+      }));
+    ctx.postMessage({ id, results }, results.map((result) => result.bytes.buffer));
   } catch {
     ctx.postMessage({ id, results: [] });
   }

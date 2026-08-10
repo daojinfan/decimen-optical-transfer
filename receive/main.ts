@@ -19,8 +19,13 @@ import {
 } from "../shared/progress";
 import { createDecodeWorker } from "./worker-factory";
 import { NoSignalHintTimer } from "../shared/no-signal";
-import { DecodeWorkerPool, type DecodeJob } from "../shared/worker-pool";
+import {
+  DecodeWorkerPool,
+  type DecodeJob,
+  type DecodeResult,
+} from "../shared/worker-pool";
 import { ScanModeController } from "../shared/scan-mode";
+import { FixedRoiController, type LocatedCode } from "../shared/fixed-roi";
 import { isSnippet, snippetText } from "../shared/snippet";
 import {
   fnv1a,
@@ -100,6 +105,7 @@ let statsTimer: ReturnType<typeof setInterval> | undefined;
 
 let noSignal = new NoSignalHintTimer(NO_SIGNAL_FIRST_MS, NO_SIGNAL_DISMISSED_MS);
 const scanMode = new ScanModeController();
+const fixedRoi = new FixedRoiController();
 const calibration = new ReceiveCalibrationSession(scanMode);
 const pool = new DecodeWorkerPool(createDecodeWorker, onWorkerDecoded);
 const captureTimes: number[] = [];
@@ -234,6 +240,7 @@ async function start() {
 
   pool.resize(Number(cfgWorkers.value));
   scanMode.reset();
+  fixedRoi.reset();
   reportCameraSettings();
   void applyCameraExtras();
   if (!settingsWired) {
@@ -301,6 +308,8 @@ async function applyReceiveSettings() {
     cameraActual.textContent = "当前摄像头不支持实时修改，请重新启动后应用";
     return;
   }
+  fixedRoi.reset();
+  scanMode.reset();
   reportCameraSettings();
 }
 
@@ -319,14 +328,65 @@ function scheduleFrame(gen: number) {
 }
 
 const grab = document.createElement("canvas");
+const roiCanvases = Array.from({ length: 4 }, () => document.createElement("canvas"));
 let frameId = 0;
 
 function captureFrame() {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   if (!vw || !vh) return;
-  captureTimes.push(performance.now());
+  const now = performance.now();
+  captureTimes.push(now);
   if (pool.busyCount === pool.size) return; // all busy — drop it, no harm done
+  if (fixedRoi.expire(now)) scanMode.reset();
+
+  if (fixedRoi.active) {
+    const available = pool.size - pool.busyCount;
+    const regions = fixedRoi.nextRegions(available, vw, vh);
+    if (fixedRoi.active) {
+      for (const region of regions) {
+        const canvas = roiCanvases[region.index]!;
+        if (canvas.width !== region.w || canvas.height !== region.h) {
+          canvas.width = region.w;
+          canvas.height = region.h;
+        }
+        const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+        ctx.drawImage(
+          video,
+          region.x,
+          region.y,
+          region.w,
+          region.h,
+          0,
+          0,
+          region.w,
+          region.h,
+        );
+        const img = ctx.getImageData(0, 0, region.w, region.h);
+        pool.submit(
+          {
+            id: frameId++,
+            buf: img.data.buffer,
+            w: region.w,
+            h: region.h,
+            maxSymbols: 1,
+            scanMode: "roi",
+            region: {
+              generation: region.generation,
+              index: region.index,
+              originX: region.x,
+              originY: region.y,
+            },
+          },
+          [img.data.buffer],
+        );
+      }
+      return;
+    }
+    // A live camera resize invalidated the pixel coordinates.
+    scanMode.reset();
+  }
+
   if (grab.width !== vw || grab.height !== vh) {
     grab.width = vw;
     grab.height = vh;
@@ -334,7 +394,7 @@ function captureFrame() {
   const ctx = grab.getContext("2d", { willReadFrequently: true })!;
   ctx.drawImage(video, 0, 0);
   const img = ctx.getImageData(0, 0, vw, vh);
-  const request = scanMode.request(performance.now());
+  const request = scanMode.request(now);
   const submitted = pool.submit(
     {
       id: frameId++,
@@ -351,30 +411,48 @@ function captureFrame() {
 
 type ParsedFrame = NonNullable<ReturnType<typeof parseFrame>>;
 
-function onWorkerDecoded(results: Uint8Array[], job: DecodeJob) {
+function onWorkerDecoded(results: DecodeResult[], job: DecodeJob) {
   const now = performance.now();
   for (let i = 0; i < results.length; i++) decodeTimes.push(now);
-  const frames: ParsedFrame[] = [];
-  for (const bytes of results) {
-    const calibrationFrame = parseCalibrationFrame(bytes);
+  const frames: Array<{ parsed: ParsedFrame; located: LocatedCode }> = [];
+  for (const result of results) {
+    const calibrationFrame = parseCalibrationFrame(result.bytes);
     if (calibrationFrame) {
       onCalibrationDecoded(calibrationFrame, now);
       continue;
     }
-    const parsed = parseFrame(bytes);
+    const parsed = parseFrame(result.bytes);
     if (parsed) {
       if (calibration.isRunning) finishCalibration(now, "file-frame");
-      frames.push(parsed);
+      frames.push({
+        parsed,
+        located: {
+          identity: streamIdentity(parsed.header),
+          position: result.position,
+        },
+      });
     }
   }
-  scanMode.observe(job.scanMode, frames.map(({ header }) => streamIdentity(header)), now);
-  for (const parsed of frames) onDecoded(parsed);
+  if (job.scanMode !== "roi") {
+    scanMode.observe(job.scanMode, frames.map(({ located }) => located.identity), now);
+    if (job.scanMode === "probe" || job.scanMode === "multi") {
+      fixedRoi.observeFull(frames.map(({ located }) => located), job.w, job.h, now);
+    }
+  } else if (job.region) {
+    fixedRoi.observeRegion(
+      job.region,
+      frames.find(({ located }) => located.identity === fixedRoi.identity)?.located,
+      now,
+    );
+  }
+  for (const { parsed } of frames) onDecoded(parsed);
 }
 
 function onCalibrationDecoded(frame: ParsedCalibrationFrame, now: number) {
   if (done) return;
   const outcome = calibration.ingest(frame, now);
   if (outcome.started) {
+    fixedRoi.reset();
     suppressNoSignalHint();
     calibrationResult.style.display = "none";
     calibrationPanel.style.display = "block";
@@ -682,6 +760,7 @@ function updateStats() {
   const perSecond = (a: number[]) => a.length / (STATS_WINDOW_MS / 1000);
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
+  metric("m-mode").textContent = fixedRoi.active ? "固定四区" : "全帧搜索";
   if (calibration.isRunning) {
     const snapshot = calibration.tick(now);
     if (snapshot.phase === "complete") showCalibrationResult(snapshot);

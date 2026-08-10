@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   DecodeWorkerPool,
   type DecodeJob,
+  type DecodeResult,
   type PoolWorker,
 } from "../shared/worker-pool.ts";
 import type { ScanMode } from "../shared/scan-mode.ts";
@@ -23,14 +24,14 @@ class FakeWorker implements PoolWorker {
   }
 
   /** Pretend the WASM decoder came back with zero or more QR results. */
-  reply(results: Uint8Array[], id = (this.sent.at(-1) as DecodeJob | undefined)?.id ?? 0): void {
+  reply(results: DecodeResult[], id = (this.sent.at(-1) as DecodeJob | undefined)?.id ?? 0): void {
     this.onmessage?.({ data: { id, results } } as MessageEvent);
   }
 }
 
 function harness() {
   const created: FakeWorker[] = [];
-  const decoded: Uint8Array[][] = [];
+  const decoded: DecodeResult[][] = [];
   const completedJobs: DecodeJob[] = [];
   const pool = new DecodeWorkerPool(
     () => {
@@ -44,6 +45,18 @@ function harness() {
     },
   );
   return { pool, created, decoded, completedJobs };
+}
+
+function result(byte: number): DecodeResult {
+  return {
+    bytes: new Uint8Array([byte]),
+    position: {
+      topLeft: { x: 0, y: 0 },
+      topRight: { x: 1, y: 0 },
+      bottomLeft: { x: 0, y: 1 },
+      bottomRight: { x: 1, y: 1 },
+    },
+  };
 }
 
 function job(n: number, maxSymbols: 1 | 4 = 1, scanMode: ScanMode = "single"): DecodeJob {
@@ -99,7 +112,7 @@ test("jobs go to free workers and preserve scan metadata on completion", () => {
   assert.deepEqual(created[0]!.sent, [first]);
   assert.deepEqual(created[1]!.sent, [probe]);
 
-  const results = [new Uint8Array([0xaa]), new Uint8Array([0xbb])];
+  const results = [result(0xaa), result(0xbb)];
   created[1]!.reply(results);
   assert.equal(pool.busyCount, 1);
   assert.deepEqual(decoded, [results]);
@@ -126,7 +139,7 @@ test("the warm-up ping is not mistaken for a finished frame", () => {
   assert.equal(pool.busyCount, 1, "the in-flight frame is still in flight");
   assert.deepEqual(decoded, []);
 
-  created[0]!.reply([new Uint8Array([1])]);
+  created[0]!.reply([result(1)]);
   assert.equal(pool.busyCount, 0);
 });
 
@@ -154,10 +167,10 @@ test("slots stay bound to their own worker across a shrink and regrow", () => {
   assert.equal(pool.submit(job(3), []), true);
   assert.equal(pool.submit(job(4), []), false, "all three are busy");
 
-  created[0]!.reply([new Uint8Array([1])]);
+  created[0]!.reply([result(1)]);
   assert.equal(pool.busyCount, 2);
-  created[3]!.reply([new Uint8Array([2])]);
-  created[4]!.reply([new Uint8Array([3])]);
+  created[3]!.reply([result(2)]);
+  created[4]!.reply([result(3)]);
   assert.equal(pool.busyCount, 0);
 });
 

@@ -88,6 +88,7 @@
           <div class="metrics" id="metrics" style="display: none">
             <div class="metric"><div class="k">采集帧率</div><div class="v" id="m-cap">—</div></div>
             <div class="metric"><div class="k">解码帧率</div><div class="v amber" id="m-dec">—</div></div>
+            <div class="metric"><div class="k">解码模式</div><div class="v" id="m-mode">全帧搜索</div></div>
             <div class="metric"><div class="k">有效速率</div><div class="v amber" id="m-rate">—</div></div>
             <div class="metric"><div class="k">已用时间</div><div class="v" id="m-time">—</div></div>
             <div class="metric"><div class="k">新帧/重复帧</div><div class="v" id="m-frames">—</div></div>
@@ -106,7 +107,7 @@
               <select id="cfg-capfps"><option>30</option><option selected>60</option></select>
             </label>
             <label>解码线程数
-              <select id="cfg-workers"><option>1</option><option selected>2</option><option>3</option></select>
+              <select id="cfg-workers"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
             </label>
           </div>
           <p class="hint settings-actual" id="camera-actual">启动摄像头时应用这些设置。</p>
