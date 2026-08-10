@@ -51,6 +51,10 @@ import {
   type CalibrationEndReason,
   type CalibrationSessionSnapshot,
 } from "./calibration-session";
+import type { RasterBootstrap } from "../shared/raster-bootstrap";
+import { RASTER_BOOTSTRAP_QR_VERSION } from "../shared/raster-bootstrap-display";
+import type { RasterReceiveClient } from "./raster-client";
+import type { ParsedRasterPacket } from "./raster-receive";
 
 const startBtn = document.getElementById("start") as HTMLButtonElement;
 const video = document.getElementById("video") as HTMLVideoElement;
@@ -110,6 +114,8 @@ const calibration = new ReceiveCalibrationSession(scanMode);
 const pool = new DecodeWorkerPool(createDecodeWorker, onWorkerDecoded);
 const captureTimes: number[] = [];
 const decodeTimes: number[] = [];
+let rasterClient: RasterReceiveClient | null = null;
+let rasterActivationGeneration = 0;
 startBtn.onclick = () => void start();
 
 // The header nav markup is shared verbatim between both tool pages; each page
@@ -175,6 +181,7 @@ function restartButton(label: string): HTMLButtonElement {
  *  a reload. Tapping "Block" by accident on the permission prompt is easy, and
  *  a dead page with no button is a bad answer to it. */
 function offerRetry(message: string) {
+  clearRasterPipeline();
   startBtn.disabled = false;
   startBtn.style.display = "";
   startBtn.textContent = "启动摄像头";
@@ -199,6 +206,7 @@ async function start() {
   // error paths below all have to leave a usable Start button behind.
   startBtn.disabled = true;
   startBtn.textContent = "正在启动...";
+  clearRasterPipeline();
   const base: MediaTrackConstraints = {
     facingMode: "environment",
     width: { ideal: captureWidth },
@@ -292,6 +300,7 @@ async function applyCameraExtras() {
 async function applyReceiveSettings() {
   // finish() has already torn the pool down — don't resurrect it.
   if (done) return;
+  clearRasterPipeline();
   pool.resize(Number(cfgWorkers.value));
   const track = stream?.getVideoTracks()[0];
   if (!track) return;
@@ -337,6 +346,13 @@ function captureFrame() {
   if (!vw || !vh) return;
   const now = performance.now();
   captureTimes.push(now);
+  const rasterRoute = rasterClient?.routeFrame(now, calibration.isRunning) ?? "qr";
+  if (rasterRoute === "drop") return;
+  if (rasterRoute === "raster") {
+    rasterClient!.submit(grabFullFrame(vw, vh), frameId++);
+    return;
+  }
+
   if (pool.busyCount === pool.size) return; // all busy — drop it, no harm done
   if (fixedRoi.expire(now)) scanMode.reset();
 
@@ -387,13 +403,7 @@ function captureFrame() {
     scanMode.reset();
   }
 
-  if (grab.width !== vw || grab.height !== vh) {
-    grab.width = vw;
-    grab.height = vh;
-  }
-  const ctx = grab.getContext("2d", { willReadFrequently: true })!;
-  ctx.drawImage(video, 0, 0);
-  const img = ctx.getImageData(0, 0, vw, vh);
+  const img = grabFullFrame(vw, vh);
   const request = scanMode.request(now);
   const submitted = pool.submit(
     {
@@ -409,13 +419,36 @@ function captureFrame() {
   if (submitted) scanMode.recordSubmission(request);
 }
 
+function grabFullFrame(width: number, height: number): ImageData {
+  if (grab.width !== width || grab.height !== height) {
+    grab.width = width;
+    grab.height = height;
+  }
+  const ctx = grab.getContext("2d", { willReadFrequently: true })!;
+  ctx.drawImage(video, 0, 0);
+  return ctx.getImageData(0, 0, width, height);
+}
+
 type ParsedFrame = NonNullable<ReturnType<typeof parseFrame>>;
 
-function onWorkerDecoded(results: DecodeResult[], job: DecodeJob) {
+async function onWorkerDecoded(results: DecodeResult[], job: DecodeJob) {
   const now = performance.now();
+  const { parseRasterBootstrap } = await import("../shared/raster-bootstrap");
   for (let i = 0; i < results.length; i++) decodeTimes.push(now);
   const frames: Array<{ parsed: ParsedFrame; located: LocatedCode }> = [];
   for (const result of results) {
+    let bootstrap: RasterBootstrap | undefined;
+    try {
+      bootstrap = parseRasterBootstrap(result.bytes);
+    } catch {
+      bootstrap = undefined;
+    }
+    if (bootstrap) {
+      const qrVersion = (result as DecodeResult & { qrVersion?: number }).qrVersion;
+      if (qrVersion !== RASTER_BOOTSTRAP_QR_VERSION) continue;
+      void activateRaster(bootstrap, result.position, qrVersion, now);
+      continue;
+    }
     const calibrationFrame = parseCalibrationFrame(result.bytes);
     if (calibrationFrame) {
       onCalibrationDecoded(calibrationFrame, now);
@@ -446,6 +479,38 @@ function onWorkerDecoded(results: DecodeResult[], job: DecodeJob) {
     );
   }
   for (const { parsed } of frames) onDecoded(parsed);
+}
+
+async function activateRaster(
+  bootstrap: RasterBootstrap,
+  quadrilateral: DecodeResult["position"],
+  qrVersion: number,
+  now: number,
+) {
+  const generation = rasterActivationGeneration;
+  const { RasterReceiveClient } = await import("./raster-client");
+  if (done || generation !== rasterActivationGeneration) return;
+  if (calibration.isRunning) finishCalibration(now, "file-frame");
+  fixedRoi.reset();
+  scanMode.reset();
+  rasterClient ??= new RasterReceiveClient(onRasterPackets);
+  rasterClient.lock(bootstrap, quadrilateral, qrVersion, now);
+  markSignalDecoded();
+}
+
+function onRasterPackets(frames: ParsedRasterPacket[], now: number) {
+  if (done) return;
+  for (const parsed of frames) {
+    decodeTimes.push(now);
+    if (calibration.isRunning) finishCalibration(now, "file-frame");
+    onDecoded(parsed);
+  }
+}
+
+function clearRasterPipeline() {
+  rasterActivationGeneration++;
+  rasterClient?.reset();
+  rasterClient = null;
 }
 
 function onCalibrationDecoded(frame: ParsedCalibrationFrame, now: number) {
@@ -535,6 +600,7 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
   clearInterval(statsTimer);
   statsTimer = undefined;
   pool.resize(0);
+  clearRasterPipeline();
   preview.style.display = "none";
   // The transfer is over and the pipeline is gone: settings for a camera that
   // no longer exists would just be a dead control panel.
@@ -761,6 +827,13 @@ function updateStats() {
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
   metric("m-mode").textContent = fixedRoi.active ? "固定四区" : "全帧搜索";
+  const raster = rasterClient?.diagnostics;
+  metric("m-raster-profile").textContent = raster?.profileName ?? "—";
+  metric("m-raster-lanes").textContent = `${raster?.laneSuccess ?? 0}/4`;
+  metric("m-raster-rs").textContent = String(raster?.rsRejected ?? 0);
+  metric("m-raster-phase").textContent = String(raster?.phaseRejected ?? 0);
+  metric("m-raster-relock").textContent = String(raster?.relockCount ?? 0);
+  if (raster && raster.state !== "QR_ACQUIRE") metric("m-mode").textContent = raster.state;
   if (calibration.isRunning) {
     const snapshot = calibration.tick(now);
     if (snapshot.phase === "complete") showCalibrationResult(snapshot);

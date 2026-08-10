@@ -29,10 +29,11 @@ ctx.onmessage = async (e: MessageEvent) => {
     });
     // Copy out of ZXing-owned storage before transferring. Each result gets a
     // distinct buffer, so transferring one cannot detach another result.
-    const results: DecodeResult[] = decoded
+    const results: Array<DecodeResult & { qrVersion: number | undefined }> = decoded
       .filter((result) => result.isValid && result.bytes.length > 0)
       .map((result) => ({
         bytes: Uint8Array.from(result.bytes),
+        qrVersion: Number.isInteger(Number(result.version)) ? Number(result.version) : undefined,
         position: {
           topLeft: { ...result.position.topLeft },
           topRight: { ...result.position.topRight },

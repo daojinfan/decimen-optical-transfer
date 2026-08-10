@@ -17,6 +17,17 @@ import { packCalibrationFrame } from "../shared/calibration";
 import { fitQrDisplaySize } from "../shared/display";
 import { rasterizeQr } from "../shared/qr-raster";
 import { composeQrGrid, createSequentialBatch } from "../shared/qr-grid";
+import { composeRasterFrame, rasterToRgba } from "../shared/raster-grid";
+import { packRasterBootstrap } from "../shared/raster-bootstrap";
+import {
+  RASTER_BOOTSTRAP_QR_ECC,
+  RASTER_BOOTSTRAP_QR_MASK_PATTERN,
+  RASTER_BOOTSTRAP_QR_QUIET_MODULES,
+  RASTER_BOOTSTRAP_QR_VERSION,
+  resizeRasterBootstrapQr,
+} from "../shared/raster-bootstrap-display";
+import { RASTER_GRID_MODULES, RASTER_PROFILES, type RasterProfile } from "../shared/raster-profile";
+import { RasterSchedule, rasterDisplayMetrics } from "../shared/raster-schedule";
 import { formatBytes } from "../shared/format";
 import {
   MAX_SOURCE_BLOCKS,
@@ -38,6 +49,7 @@ import {
   type PackedOpticalFile,
 } from "../shared/protocol";
 import { statusLine } from "../shared/status-line";
+import { expectedFountainOverhead } from "../shared/progress";
 import { requestScreenWakeLock } from "../shared/wake-lock";
 import { wireShareDialog } from "../shared/share-dialog";
 import {
@@ -79,6 +91,14 @@ const paneSnippet = document.getElementById("pane-snippet")!;
 const paneDemo = document.getElementById("pane-demo")!;
 const modePicker = document.getElementById("mode-picker")!;
 const modeInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="send-mode"]')];
+const transportInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="transport-mode"]')];
+const qrProfileSetting = document.getElementById("qr-profile-setting")!;
+const qrFpsSetting = document.getElementById("qr-fps-setting")!;
+const qrBytesSetting = document.getElementById("qr-bytes-setting")!;
+const qrEccSetting = document.getElementById("qr-ecc-setting")!;
+const qrSizeSetting = document.getElementById("qr-size-setting")!;
+const rasterProfileSetting = document.getElementById("raster-profile-setting")!;
+const cfgRasterProfile = document.getElementById("cfg-raster-profile") as HTMLSelectElement;
 const streamSpecs = document.getElementById("stream-specs")!;
 const footerHint = document.getElementById("footer-hint")!;
 const spec = (id: string) => document.getElementById(id)!;
@@ -186,6 +206,26 @@ function showError(message: string): void {
 
 function currentMode(): "file" | "snippet" {
   return modeInputs.find((input) => input.checked)?.value === "snippet" ? "snippet" : "file";
+}
+
+type TransportMode = "qr" | "raster";
+
+function currentTransport(): TransportMode {
+  return transportInputs.find((input) => input.checked)?.value === "raster" ? "raster" : "qr";
+}
+
+function currentRasterProfile(): RasterProfile {
+  return cfgRasterProfile.value === "H2" ? RASTER_PROFILES.H2 : RASTER_PROFILES.H1;
+}
+
+function updateTransportSettings(): void {
+  const raster = currentTransport() === "raster";
+  for (const element of [qrProfileSetting, qrFpsSetting, qrBytesSetting, qrEccSetting]) {
+    element.hidden = raster;
+  }
+  qrSizeSetting.hidden = false;
+  rasterProfileSetting.hidden = !raster;
+  toggleCalibration.disabled = raster;
 }
 
 function idleStatus(): string {
@@ -377,7 +417,15 @@ async function main() {
     sendSnippetBtn.addEventListener("click", () => void selectSnippet());
     for (const input of modeInputs) input.addEventListener("change", applyMode);
   }
+  for (const input of transportInputs) {
+    input.addEventListener("change", () => {
+      if (calibrationRunning) stopCalibration();
+      updateTransportSettings();
+      void startStream();
+    });
+  }
   applyMode();
+  updateTransportSettings();
   window.addEventListener("resize", () => resizeDisplay?.());
   cfgProfile.addEventListener("change", () => {
     if (!isTransferProfileId(cfgProfile.value)) return;
@@ -393,6 +441,7 @@ async function main() {
   for (const el of [cfgEcc, cfgSize]) {
     el.addEventListener("change", () => void startStream());
   }
+  cfgRasterProfile.addEventListener("change", () => void startStream());
   toggleCalibration.addEventListener("click", () => {
     if (calibrationRunning) stopCalibration();
     else void startCalibration();
@@ -436,6 +485,29 @@ function createQrBatchImage(
     image: new ImageData(new Uint8ClampedArray(grid.pixels.buffer), grid.size, grid.size),
     version: version!,
   };
+}
+
+/** Render a bootstrap QR into the same 304-module square as a raster frame. */
+function createRasterBootstrapImage(payload: Uint8Array): ImageData {
+  const qr = QRCode.create(
+    [{ data: payload, mode: "byte" } as unknown as QRCode.QRCodeSegment],
+    {
+      errorCorrectionLevel: RASTER_BOOTSTRAP_QR_ECC,
+      version: RASTER_BOOTSTRAP_QR_VERSION,
+      maskPattern: RASTER_BOOTSTRAP_QR_MASK_PATTERN,
+    },
+  );
+  const source = rasterizeQr(
+    qr.modules.size,
+    qr.modules.data,
+    RASTER_BOOTSTRAP_QR_QUIET_MODULES,
+  );
+  const raster = resizeRasterBootstrapQr(source);
+  return new ImageData(
+    new Uint8ClampedArray(raster.pixels.buffer),
+    RASTER_GRID_MODULES,
+    RASTER_GRID_MODULES,
+  );
 }
 
 /** Own the unscaled raster and enlarge it only by a whole physical-pixel module scale. */
@@ -500,7 +572,13 @@ function createCanvasDisplay(displayPx: number, revealStage: boolean) {
   return { draw, setRasterSize };
 }
 
-async function startStream(revealStage = false) {
+function startStream(revealStage = false): Promise<void> {
+  return currentTransport() === "raster"
+    ? startRasterStream(revealStage)
+    : startQrStream(revealStage);
+}
+
+async function startQrStream(revealStage = false) {
   const gen = stopPreviousActivity();
   showStreamPanels(false);
   if (!selectedFile) {
@@ -564,16 +642,19 @@ async function startStream(revealStage = false) {
       display.setRasterSize(rendered.image.width);
       const matched = matchingTransferProfileId(txFps, frameBytes, batchCodeCount);
       spec("spec-profile").textContent = matched ?? "自定义";
-      spec("spec-grid").textContent = codeModeLabel(batchCodeCount);
+      spec("spec-grid").textContent = `兼容二维码 · ${codeModeLabel(batchCodeCount)}`;
       spec("spec-fps").textContent = `${txFps} 帧/秒`;
       spec("spec-frame").textContent = `${frameBytes} 字节/码`;
+      spec("spec-throughput").textContent = `${formatBytes(
+        (frameBytes * txFps * batchCodeCount) / expectedFountainOverhead(encoder.k),
+      )} /秒`;
       spec("spec-qr").textContent = `每码版本 V${version} · 纠错 ${ecc}`;
       spec("spec-payload").textContent = `${name} · ${formatBytes(fileSize)}`;
       spec("spec-compression").textContent =
         compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "无压缩";
       spec("spec-k").textContent = `数据块数 K = ${encoder.k}`;
       showStreamPanels(true);
-      setStatus(`正在发送 ${name}（${matched ?? "自定义"} · ${codeModeLabel(batchCodeCount)}） - `);
+      setStatus(`正在发送 ${name}（兼容二维码 · ${matched ?? "自定义"} · ${codeModeLabel(batchCodeCount)}） - `);
       const share = document.createElement("button");
       share.type = "button";
       share.className = "text-button";
@@ -617,6 +698,123 @@ async function startStream(revealStage = false) {
   requestAnimationFrame(tick);
 }
 
+async function startRasterStream(revealStage = false): Promise<void> {
+  const gen = stopPreviousActivity();
+  showStreamPanels(false);
+  if (!selectedFile) {
+    setStageFullscreen(false);
+    stage.hidden = true;
+    setStatus(idleStatus());
+    return;
+  }
+
+  const { name, size: fileSize, payload, compression, transmittedSize } = selectedFile;
+  const profile = currentRasterProfile();
+  const metrics = rasterDisplayMetrics(profile);
+  const displayPx = Number(cfgSize.value);
+  const sessionId = (Math.floor(Math.random() * 0xffff) + 1) & 0xffff;
+  if (!fitsInOneStream(payload.length, profile.packetBytesPerLane)) {
+    showError(
+      `${formatBytes(payload.length)} 的载荷超过高速光栅单条流容量，` +
+        `需要 ${sourceBlockCount(payload.length, profile.packetBytesPerLane).toLocaleString()} 个数据块。`,
+    );
+    return;
+  }
+
+  const encoder = new LTEncoder(payload, profile.fountainBlockBytes, sessionId);
+  const header: FrameHeader = {
+    sessionId,
+    seq: 0,
+    k: encoder.k,
+    blockLen: profile.fountainBlockBytes,
+    totalLen: payload.length,
+    payloadFnv: fnv1a(payload),
+  };
+  const schedule = new RasterSchedule();
+  let streamReady = false;
+  let generatorFailed = false;
+  const queue: ImageData[] = [];
+  const display = createCanvasDisplay(displayPx, revealStage);
+  stage.hidden = false;
+
+  const makeFrame = (): ImageData => {
+    const tick = schedule.next((seq) => packFrame({ ...header, seq }, encoder.encode(seq)));
+    let image: ImageData;
+    if (tick.kind === "bootstrap") {
+      image = createRasterBootstrapImage(packRasterBootstrap(profile, sessionId, tick.epoch));
+    } else {
+      const raster = composeRasterFrame(
+        tick.items.map((item) => item.value),
+        profile,
+        tick.displayTick,
+      );
+      const rgba = rasterToRgba(raster);
+      image = new ImageData(
+        rgba.data as Uint8ClampedArray<ArrayBuffer>,
+        rgba.width,
+        rgba.height,
+      );
+    }
+
+    if (!streamReady) {
+      streamReady = true;
+      display.setRasterSize(image.width);
+      spec("spec-profile").textContent = metrics.profileName;
+      spec("spec-grid").textContent = "高速光栅（实验）";
+      spec("spec-fps").textContent = `${metrics.fps} 帧/秒`;
+      spec("spec-frame").textContent = `${metrics.lanePayloadBytes} 字节/路`;
+      spec("spec-throughput").textContent = `${Math.round(
+        metrics.theoreticalPayloadBytesPerSecond / 1024,
+      )} KiB/秒`;
+      spec("spec-qr").textContent = "全屏引导 QR · 60 tick 周期";
+      spec("spec-payload").textContent = `${name} · ${formatBytes(fileSize)}`;
+      spec("spec-compression").textContent =
+        compression === "gzip" ? `gzip → ${formatBytes(transmittedSize)}` : "无压缩";
+      spec("spec-k").textContent = `数据块数 K = ${encoder.k}`;
+      showStreamPanels(true);
+      setStatus(`正在发送 ${name}（高速光栅（实验） · ${profile.name}） - `);
+      const share = document.createElement("button");
+      share.type = "button";
+      share.className = "text-button";
+      share.textContent = "分享接收端链接";
+      share.addEventListener("click", openShareDialog);
+      specs.append(share);
+    }
+    return image;
+  };
+
+  const pump = (max = LOOKAHEAD) => {
+    if (generatorFailed || gen !== generation) return;
+    try {
+      for (let count = 0; count < max && queue.length < LOOKAHEAD; count++) {
+        queue.push(makeFrame());
+      }
+    } catch (error) {
+      generatorFailed = true;
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  };
+  pump();
+
+  const interval = 1000 / profile.fps;
+  let nextAt = performance.now();
+  const tick = (now: number) => {
+    if (gen !== generation || generatorFailed) return;
+    requestAnimationFrame(tick);
+    if (now < nextAt) return;
+    const image = queue.shift();
+    pump(1);
+    if (!image) {
+      nextAt = now + interval;
+      return;
+    }
+    display.draw(image);
+    nextAt += interval;
+    if (now - nextAt > 3 * interval) nextAt = now + interval;
+  };
+  requestAnimationFrame(tick);
+}
+
 function newCalibrationRunId(): number {
   let runId: number;
   if (lastCalibrationRunId === null) {
@@ -639,6 +837,7 @@ function stopCalibration(): void {
 }
 
 async function startCalibration(): Promise<void> {
+  if (currentTransport() === "raster") return;
   const gen = stopPreviousActivity();
   const runId = newCalibrationRunId();
   calibrationRunning = true;
@@ -683,9 +882,10 @@ function displayCalibrationProfile(
       version = rendered.version;
       display.setRasterSize(rendered.image.width);
       spec("spec-profile").textContent = profile.id;
-      spec("spec-grid").textContent = codeModeLabel(profile.codesPerTick);
+      spec("spec-grid").textContent = `兼容二维码 · ${codeModeLabel(profile.codesPerTick)}`;
       spec("spec-fps").textContent = `${profile.fps} 帧/秒`;
       spec("spec-frame").textContent = `${profile.frameBytes} 字节/码`;
+      spec("spec-throughput").textContent = "不适用";
       spec("spec-qr").textContent = `每码版本 V${version} · 纠错 ${ecc}`;
       spec("spec-payload").textContent = "独立校准帧（DCAL）";
       spec("spec-compression").textContent = "不适用";
