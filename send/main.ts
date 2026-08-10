@@ -16,9 +16,16 @@ import QRCode from "qrcode";
 import { packCalibrationFrame } from "../shared/calibration";
 import { fitQrDisplaySize } from "../shared/display";
 import { rasterizeQr } from "../shared/qr-raster";
-import { composeQrGrid, createSequentialBatch, scaleQrRaster } from "../shared/qr-grid";
+import { composeQrGrid, createSequentialBatch } from "../shared/qr-grid";
 import { composeRasterFrame, rasterToRgba } from "../shared/raster-grid";
 import { packRasterBootstrap } from "../shared/raster-bootstrap";
+import {
+  RASTER_BOOTSTRAP_QR_ECC,
+  RASTER_BOOTSTRAP_QR_MASK_PATTERN,
+  RASTER_BOOTSTRAP_QR_QUIET_MODULES,
+  RASTER_BOOTSTRAP_QR_VERSION,
+  resizeRasterBootstrapQr,
+} from "../shared/raster-bootstrap-display";
 import { RASTER_GRID_MODULES, RASTER_PROFILES, type RasterProfile } from "../shared/raster-profile";
 import { RasterSchedule, rasterDisplayMetrics } from "../shared/raster-schedule";
 import { formatBytes } from "../shared/format";
@@ -481,24 +488,26 @@ function createQrBatchImage(
 }
 
 /** Render a bootstrap QR into the same 304-module square as a raster frame. */
-function createRasterBootstrapImage(payload: Uint8Array, ecc: EccLevel): ImageData {
+function createRasterBootstrapImage(payload: Uint8Array): ImageData {
   const qr = QRCode.create(
     [{ data: payload, mode: "byte" } as unknown as QRCode.QRCodeSegment],
-    { errorCorrectionLevel: ecc, maskPattern: 4 },
+    {
+      errorCorrectionLevel: RASTER_BOOTSTRAP_QR_ECC,
+      version: RASTER_BOOTSTRAP_QR_VERSION,
+      maskPattern: RASTER_BOOTSTRAP_QR_MASK_PATTERN,
+    },
   );
-  const source = rasterizeQr(qr.modules.size, qr.modules.data, MARGIN);
-  const scale = Math.max(1, Math.floor(RASTER_GRID_MODULES / source.size));
-  const scaled = scaleQrRaster(source, scale);
-  const pixels = new Uint32Array(RASTER_GRID_MODULES * RASTER_GRID_MODULES);
-  pixels.fill(0xffffffff);
-  const offset = Math.floor((RASTER_GRID_MODULES - scaled.size) / 2);
-  for (let y = 0; y < scaled.size; y++) {
-    pixels.set(
-      scaled.pixels.subarray(y * scaled.size, (y + 1) * scaled.size),
-      (offset + y) * RASTER_GRID_MODULES + offset,
-    );
-  }
-  return new ImageData(new Uint8ClampedArray(pixels.buffer), RASTER_GRID_MODULES, RASTER_GRID_MODULES);
+  const source = rasterizeQr(
+    qr.modules.size,
+    qr.modules.data,
+    RASTER_BOOTSTRAP_QR_QUIET_MODULES,
+  );
+  const raster = resizeRasterBootstrapQr(source);
+  return new ImageData(
+    new Uint8ClampedArray(raster.pixels.buffer),
+    RASTER_GRID_MODULES,
+    RASTER_GRID_MODULES,
+  );
 }
 
 /** Own the unscaled raster and enlarge it only by a whole physical-pixel module scale. */
@@ -702,7 +711,6 @@ async function startRasterStream(revealStage = false): Promise<void> {
   const { name, size: fileSize, payload, compression, transmittedSize } = selectedFile;
   const profile = currentRasterProfile();
   const metrics = rasterDisplayMetrics(profile);
-  const ecc = cfgEcc.value as EccLevel;
   const displayPx = Number(cfgSize.value);
   const sessionId = (Math.floor(Math.random() * 0xffff) + 1) & 0xffff;
   if (!fitsInOneStream(payload.length, profile.packetBytesPerLane)) {
@@ -733,7 +741,7 @@ async function startRasterStream(revealStage = false): Promise<void> {
     const tick = schedule.next((seq) => packFrame({ ...header, seq }, encoder.encode(seq)));
     let image: ImageData;
     if (tick.kind === "bootstrap") {
-      image = createRasterBootstrapImage(packRasterBootstrap(profile, sessionId, tick.epoch), ecc);
+      image = createRasterBootstrapImage(packRasterBootstrap(profile, sessionId, tick.epoch));
     } else {
       const raster = composeRasterFrame(
         tick.items.map((item) => item.value),
