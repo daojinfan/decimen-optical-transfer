@@ -9,7 +9,7 @@ fallback transport.
 
 ## Logical geometry
 
-The rendered square is 300 by 300 logical modules:
+The rendered square is 304 by 304 logical modules:
 
 - 4-module quiet border on every side;
 - four 144 by 144 lanes in a 2 by 2 arrangement;
