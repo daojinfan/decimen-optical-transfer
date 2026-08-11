@@ -26,7 +26,11 @@ import {
   resolveRasterWorkerConfig,
   type RasterWorkerFrameResult,
 } from "../receive/raster-worker.ts";
-import { gateRasterPackets, RasterReceiveClient } from "../receive/raster-client.ts";
+import {
+  gateRasterPackets,
+  RasterReceiveClient,
+  type RasterVideoSampler,
+} from "../receive/raster-client.ts";
 import { parseRasterPackets } from "../receive/raster-receive.ts";
 import { packFrame } from "../shared/protocol.ts";
 import { RASTER_BOOTSTRAP_QR_VERSION } from "../shared/raster-bootstrap-display.ts";
@@ -191,16 +195,84 @@ test("configRejected worker results count as bounded failures, never successes",
     const bootstrap = parseRasterBootstrap(packRasterBootstrap(RASTER_PROFILES.H1, 7, 10));
     client.lock(bootstrap, quad, RASTER_BOOTSTRAP_QR_VERSION, 0);
     const result: RasterWorkerFrameResult = {
-      type: "frame", id: 1, displayTick: undefined, packets: [],
+      type: "frame", id: 1, displayTick: undefined, observedDisplayTick: undefined, packets: [],
       laneSuccess: 0, locatorRejected: 0, phaseRejected: 0, referenceRejected: 0,
       rsRejected: 0, envelopeRejected: 0, configRejected: 1,
       diagnostics: { locatorScore: 0, referenceContrast: 0, referenceMismatches: 0 },
       quadrilateral: undefined,
+      uniqueTick: false, duplicateCandidate: false, replacedCandidate: false,
+      trackingPerformed: false, candidateDisposition: "rejected",
+      timings: { samplingMs: 0, phaseReferenceMs: 0, rsEnvelopeMs: 0, totalMs: 0 },
     };
     for (let i = 0; i < 3; i++) workers[0]!.onmessage!({ data: result } as MessageEvent);
     assert.equal(client.diagnostics.configRejected, 3);
     assert.equal(client.diagnostics.state, "RASTER_RECOVERING");
     assert.equal(packetCalls, 0);
+  } finally {
+    if (originalWorker === undefined) delete (globalThis as unknown as { Worker?: typeof Worker }).Worker;
+    else (globalThis as unknown as { Worker: typeof Worker }).Worker = originalWorker;
+  }
+});
+
+test("locked receiver keeps every available frame on the WebGL gray path", () => {
+  const originalWorker = (globalThis as unknown as { Worker?: typeof Worker }).Worker;
+  const workers: TestWorker[] = [];
+  class TestWorker implements Worker {
+    onmessage: ((this: Worker, ev: MessageEvent) => unknown) | null = null;
+    onmessageerror: ((this: Worker, ev: MessageEvent) => unknown) | null = null;
+    onerror: ((this: AbstractWorker, ev: ErrorEvent) => unknown) | null = null;
+    lastMessage: unknown;
+    constructor() { workers.push(this); }
+    postMessage(message: unknown): void { this.lastMessage = message; }
+    terminate(): void {}
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    dispatchEvent(): boolean { return false; }
+  }
+  let disposed = false;
+  let sampledBounds: { readonly min: number; readonly max: number } | undefined;
+  const sampler: RasterVideoSampler = {
+    sample(_source, _quadrilateral, _targetSize, sourceBounds) {
+      sampledBounds = sourceBounds;
+      return {
+        gray: new Uint8Array(304 * 304),
+        width: 304,
+        height: 304,
+        diagnostics: {
+          path: "r8", uploadMs: 1, warpMs: 2, readbackMs: 3,
+          sourceWidth: 1280, sourceHeight: 720, targetWidth: 304, targetHeight: 304,
+        },
+      };
+    },
+    dispose() { disposed = true; },
+  };
+  (globalThis as unknown as { Worker: typeof Worker }).Worker = TestWorker as unknown as typeof Worker;
+  try {
+    const client = new RasterReceiveClient(() => undefined, () => sampler);
+    const bootstrap = parseRasterBootstrap(packRasterBootstrap(RASTER_PROFILES.H1, 7, 10));
+    client.lock(bootstrap, quad, RASTER_BOOTSTRAP_QR_VERSION, 0);
+    assert.deepEqual(
+      Array.from({ length: 12 }, (_, index) => client.routeFrame(index * 50, false)),
+      Array.from({ length: 12 }, () => "raster"),
+    );
+    assert.equal(client.submitSource({} as TexImageSource, 9), true);
+    const message = workers[0]!.lastMessage as {
+      readonly type: string;
+      readonly id: number;
+      readonly w: number;
+      readonly h: number;
+      readonly samplingMs: number;
+      readonly buf: ArrayBuffer;
+    };
+    assert.deepEqual(
+      { type: message.type, id: message.id, w: message.w, h: message.h, samplingMs: message.samplingMs },
+      { type: "gray", id: 9, w: 304, h: 304, samplingMs: 6 },
+    );
+    assert.equal(message.buf.byteLength, 304 * 304);
+    assert.ok(sampledBounds && sampledBounds.min > 40 && sampledBounds.max < 264);
+    assert.equal(client.diagnostics.samplingPath, "WebGL2 R8");
+    client.reset();
+    assert.equal(disposed, true);
   } finally {
     if (originalWorker === undefined) delete (globalThis as unknown as { Worker?: typeof Worker }).Worker;
     else (globalThis as unknown as { Worker: typeof Worker }).Worker = originalWorker;

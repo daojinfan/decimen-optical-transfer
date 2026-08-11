@@ -59,6 +59,10 @@ export interface RasterSampleResult {
   readonly diagnostics: RasterSampleDiagnostics;
 }
 
+export interface RasterSampleOptions {
+  readonly trackLocators?: boolean;
+}
+
 export interface RasterSamplerContract {
   sample(image: RasterRgbaFixture): LogicalRaster | null;
 }
@@ -313,7 +317,7 @@ export class RasterSampler implements RasterSamplerContract {
     return this.sampleDetailed(image)?.raster ?? null;
   }
 
-  sampleDetailed(image: RasterRgbaFixture): RasterSampleResult | null {
+  sampleDetailed(image: RasterRgbaFixture, options: RasterSampleOptions = {}): RasterSampleResult | null {
     if (!this.quadrilateral || image.width <= 0 || image.height <= 0 || image.data.length < image.width * image.height * 4) return null;
     const homography = buildRasterHomographyFromBounds(this.quadrilateral, this.sourceBounds);
     const initialLevels = this.trackingThreshold === undefined
@@ -327,23 +331,22 @@ export class RasterSampler implements RasterSamplerContract {
       };
       return null;
     }
-    const tracked = this.trackLocators(
-      image,
-      homography,
-      this.trackingThreshold ?? initialLevels!.threshold,
-    );
-    if (!tracked) return null;
+    const threshold = this.trackingThreshold ?? initialLevels!.threshold;
+    const locatorScore = options.trackLocators === false
+      ? this.scoreLocators(image, homography, threshold)
+      : this.trackLocators(image, homography, threshold);
+    if (locatorScore === null) return null;
     const current = this.quadrilateral;
     const nextHomography = buildRasterHomographyFromBounds(current, this.sourceBounds);
     const levels = referenceLevels(image, nextHomography);
     const contrast = levels.contrast;
-    this.lastDiagnostics = { locatorScore: tracked, referenceContrast: contrast, referenceMismatches: 0 };
+    this.lastDiagnostics = { locatorScore, referenceContrast: contrast, referenceMismatches: 0 };
     if (!(contrast >= this.referenceMinContrast)) return null;
-    const threshold = levels.threshold;
-    this.trackingThreshold = threshold;
+    const sampleThreshold = levels.threshold;
+    this.trackingThreshold = sampleThreshold;
     const modules = new Uint8Array(RASTER_GRID_MODULES ** 2);
     for (let y = 0; y < RASTER_GRID_MODULES; y++) for (let x = 0; x < RASTER_GRID_MODULES; x++) {
-      modules[y * RASTER_GRID_MODULES + x] = sampleModule(image, nextHomography, x, y) < threshold ? 1 : 0;
+      modules[y * RASTER_GRID_MODULES + x] = sampleModule(image, nextHomography, x, y) < sampleThreshold ? 1 : 0;
     }
     let mismatches = 0;
     let references = 0;
@@ -353,9 +356,33 @@ export class RasterSampler implements RasterSamplerContract {
       if (modules[(cell.y + y) * RASTER_GRID_MODULES + cell.x + x] !== expected) mismatches++;
       modules[(cell.y + y) * RASTER_GRID_MODULES + cell.x + x] = expected;
     }
-    this.lastDiagnostics = { locatorScore: tracked, referenceContrast: contrast, referenceMismatches: mismatches };
+    this.lastDiagnostics = { locatorScore, referenceContrast: contrast, referenceMismatches: mismatches };
     if (mismatches > references * this.referenceMaxMismatch) return null;
     return { raster: { size: RASTER_GRID_MODULES, modules }, diagnostics: this.lastDiagnostics };
+  }
+
+  private scoreLocators(
+    image: RasterRgbaFixture,
+    homography: RasterHomography,
+    threshold: number,
+  ): number | null {
+    let total = 0;
+    for (let lane = 0; lane < 4; lane++) {
+      const origin = locatorLogicalOrigin(lane);
+      let matches = 0;
+      for (let y = 0; y < RASTER_MARKER_MODULES; y++) for (let x = 0; x < RASTER_MARKER_MODULES; x++) {
+        const point = homography.map(origin.x + x + 0.5, origin.y + y + 0.5);
+        const actual = luminance(image, point.x, point.y) < threshold ? 1 : 0;
+        if (actual === locatorValue(x, y)) matches++;
+      }
+      const score = matches / (RASTER_MARKER_MODULES ** 2);
+      total += score;
+      if (score < this.locatorMinScore) {
+        this.lastDiagnostics = { locatorScore: score, referenceContrast: 0, referenceMismatches: 0 };
+        return null;
+      }
+    }
+    return total / 4;
   }
 
   private trackLocators(

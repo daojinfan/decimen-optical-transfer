@@ -114,6 +114,18 @@ test("locator tracking smooths a small translation and rejects an out-of-window 
   assert.equal(sampler.sample(renderProjected(logical, 680, 680, escaped)), null);
 });
 
+test("untracked sampling scores the fixed locators without moving the quadrilateral", () => {
+  const sampler = new RasterSampler();
+  const image = renderProjected(logical, 608, 608, rectangle);
+  sampler.lock(rectangle);
+  assert.ok(sampler.sampleDetailed(image));
+  const before = sampler.currentQuadrilateral;
+  const sampled = sampler.sampleDetailed(image, { trackLocators: false });
+  assert.ok(sampled, `sampler diagnostics: ${JSON.stringify(sampler.diagnostics)}`);
+  assert.deepEqual(sampler.currentQuadrilateral, before);
+  assert.equal(decodeSampledRaster(sampled.raster, RASTER_PROFILES.H1).laneSuccess, 4);
+});
+
 test("real ZXing bootstrap position initializes the following 304 raster", async () => {
   const displaySize = RASTER_GRID_MODULES * 2;
   const payload = packRasterBootstrap(RASTER_PROFILES.H1, 0xdec1, 7);

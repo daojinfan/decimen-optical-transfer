@@ -32,7 +32,12 @@ import {
   rasterCodecFor,
   type RasterTransportConfig,
 } from "../shared/raster-profile";
-import { RasterSchedule, rasterTransportMetrics } from "../shared/raster-schedule";
+import { rasterTransportMetrics } from "../shared/raster-schedule";
+import {
+  CommittedRasterSchedule,
+  RasterVsyncClock,
+  type PreparedRasterTick,
+} from "../shared/raster-clock";
 import { formatBytes } from "../shared/format";
 import {
   MAX_SOURCE_BLOCKS,
@@ -763,15 +768,22 @@ async function startRasterStream(revealStage = false): Promise<void> {
     totalLen: payload.length,
     payloadFnv: fnv1a(payload),
   };
-  const schedule = new RasterSchedule(config);
+  const schedule = new CommittedRasterSchedule(config);
+  const vsyncClock = new RasterVsyncClock(config.fps);
   let streamReady = false;
   let generatorFailed = false;
-  const queue: ImageData[] = [];
+  const queue: Array<{
+    image: ImageData;
+    prepared: PreparedRasterTick<Uint8Array>;
+  }> = [];
   const display = createCanvasDisplay(displayPx, revealStage);
   stage.hidden = false;
 
-  const makeFrame = (): ImageData => {
-    const tick = schedule.next((seq) => packFrame({ ...header, seq }, encoder.encode(seq)));
+  const makeFrame = () => {
+    const prepared = schedule.prepare((seq) =>
+      packFrame({ ...header, seq }, encoder.encode(seq))
+    );
+    const tick = prepared.tick;
     let image: ImageData;
     if (tick.kind === "bootstrap") {
       image = createRasterBootstrapImage(packRasterBootstrap(config, sessionId, tick.epoch));
@@ -814,7 +826,7 @@ async function startRasterStream(revealStage = false): Promise<void> {
       share.addEventListener("click", openShareDialog);
       specs.append(share);
     }
-    return image;
+    return { image, prepared };
   };
 
   const pump = (max = LOOKAHEAD) => {
@@ -830,21 +842,19 @@ async function startRasterStream(revealStage = false): Promise<void> {
   };
   pump();
 
-  const interval = 1000 / config.fps;
-  let nextAt = performance.now();
   const tick = (now: number) => {
     if (gen !== generation || generatorFailed) return;
     requestAnimationFrame(tick);
-    if (now < nextAt) return;
-    const image = queue.shift();
-    pump(1);
-    if (!image) {
-      nextAt = now + interval;
+    if (!vsyncClock.sample(now).due) return;
+    const frame = queue.shift();
+    if (!frame) {
+      pump(1);
       return;
     }
-    display.draw(image);
-    nextAt += interval;
-    if (now - nextAt > 3 * interval) nextAt = now + interval;
+    display.draw(frame.image);
+    schedule.commit(frame.prepared);
+    vsyncClock.commit();
+    window.setTimeout(() => pump(1), 0);
   };
   requestAnimationFrame(tick);
 }

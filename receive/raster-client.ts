@@ -1,14 +1,22 @@
 import type { RasterBootstrap } from "../shared/raster-bootstrap";
 import { RasterLockController, type RasterFailureKind } from "../shared/raster-lock";
 import type { RasterQuadrilateral } from "../shared/raster-sampler";
+import { bootstrapQrRasterBounds } from "../shared/raster-sampler";
+import { RASTER_BOOTSTRAP_QR_MODULES } from "../shared/raster-bootstrap-display";
+import { RollingRasterMetrics, type RasterMetricSnapshot } from "../shared/raster-metrics";
 import { createRasterWorker } from "./raster-worker-factory";
 import { parseRasterPackets, type ParsedRasterPacket } from "./raster-receive";
 import type {
   RasterWorkerFrameJob,
+  RasterWorkerGrayJob,
   RasterWorkerFrameResult,
   RasterWorkerConfig,
   RasterWorkerLockJob,
 } from "./raster-worker";
+import {
+  RasterWebGlSampler,
+  type RasterWebGlResult,
+} from "./raster-webgl";
 
 export type RasterFrameRoute = "qr" | "raster" | "drop";
 
@@ -17,11 +25,29 @@ export interface RasterClientDiagnostics {
   readonly profileName: string | undefined;
   readonly configLabel: string | undefined;
   readonly laneSuccess: number;
+  readonly locatorRejected: number;
   readonly rsRejected: number;
   readonly phaseRejected: number;
+  readonly referenceRejected: number;
+  readonly envelopeRejected: number;
   readonly configRejected: number;
   readonly packetRejected: number;
   readonly relockCount: number;
+  readonly duplicateCandidates: number;
+  readonly replacedCandidates: number;
+  readonly trackingRuns: number;
+  readonly samplingPath: string | undefined;
+  readonly rates: RasterMetricSnapshot;
+}
+
+export interface RasterVideoSampler {
+  sample(
+    source: TexImageSource,
+    quadrilateral: RasterQuadrilateral,
+    targetSize?: number,
+    sourceBounds?: { readonly min: number; readonly max: number },
+  ): RasterWebGlResult;
+  dispose(): void;
 }
 
 export interface RasterPacketGateResult {
@@ -35,15 +61,27 @@ export class RasterReceiveClient {
   private worker: Worker | null = null;
   private workerGeneration = 0;
   private busy = false;
-  private probeCounter = 0;
+  private videoSampler: RasterVideoSampler | null = null;
+  private quadrilateral: RasterQuadrilateral | undefined;
+  private samplingPath: string | undefined;
   private laneSuccess = 0;
+  private locatorRejected = 0;
   private rsRejected = 0;
   private phaseRejected = 0;
+  private referenceRejected = 0;
+  private envelopeRejected = 0;
   private configRejected = 0;
   private packetRejected = 0;
   private streamKey: string | undefined;
+  private duplicateCandidates = 0;
+  private replacedCandidates = 0;
+  private trackingRuns = 0;
+  private readonly metrics = new RollingRasterMetrics();
 
-  constructor(private readonly onPackets: (frames: ParsedRasterPacket[], now: number) => void) {}
+  constructor(
+    private readonly onPackets: (frames: ParsedRasterPacket[], now: number) => void,
+    private readonly createVideoSampler: () => RasterVideoSampler = () => new RasterWebGlSampler(),
+  ) {}
 
   get diagnostics(): RasterClientDiagnostics {
     const snapshot = this.lockState.snapshot;
@@ -54,11 +92,19 @@ export class RasterReceiveClient {
       configLabel: bootstrap === undefined ? undefined :
         `${bootstrap.fps}帧/秒 · ${bootstrap.blockLen}字节/路 · RS×${bootstrap.codec.rsCodewords}`,
       laneSuccess: this.laneSuccess,
+      locatorRejected: this.locatorRejected,
       rsRejected: this.rsRejected,
       phaseRejected: this.phaseRejected,
+      referenceRejected: this.referenceRejected,
+      envelopeRejected: this.envelopeRejected,
       configRejected: this.configRejected,
       packetRejected: this.packetRejected,
       relockCount: snapshot.relockCount,
+      duplicateCandidates: this.duplicateCandidates,
+      replacedCandidates: this.replacedCandidates,
+      trackingRuns: this.trackingRuns,
+      samplingPath: this.samplingPath,
+      rates: this.metrics.snapshot(performance.now()),
     };
   }
 
@@ -71,6 +117,14 @@ export class RasterReceiveClient {
     this.lockState.observeBootstrap(bootstrap, quadrilateral, now);
     this.streamKey = undefined;
     this.destroyWorker();
+    this.quadrilateral = quadrilateral;
+    try {
+      this.videoSampler = this.createVideoSampler();
+      this.samplingPath = "WebGL2 就绪";
+    } catch {
+      this.videoSampler = null;
+      this.samplingPath = "CPU RGBA（WebGL2 不可用）";
+    }
     const generation = ++this.workerGeneration;
     const worker = createRasterWorker();
     this.worker = worker;
@@ -94,9 +148,40 @@ export class RasterReceiveClient {
     const state = this.lockState.tick(now);
     if (before !== "QR_ACQUIRE" && state === "QR_ACQUIRE") this.destroyWorker();
     if (state !== "RASTER_LOCKED" || calibrationRunning) return "qr";
-    this.probeCounter++;
-    if (this.probeCounter % 10 === 0) return "qr";
     return this.busy || !this.worker ? "drop" : "raster";
+  }
+
+  submitSource(source: TexImageSource, id: number): boolean {
+    const bootstrap = this.lockState.activeBootstrap;
+    if (this.busy || !this.worker || !bootstrap || !this.videoSampler || !this.quadrilateral) return false;
+    let sampled: RasterWebGlResult;
+    try {
+      sampled = this.videoSampler.sample(
+        source,
+        this.quadrilateral,
+        undefined,
+        bootstrapQrRasterBounds(RASTER_BOOTSTRAP_QR_MODULES),
+      );
+    } catch {
+      this.videoSampler.dispose();
+      this.videoSampler = null;
+      this.samplingPath = "CPU RGBA（WebGL2 已回退）";
+      return false;
+    }
+    this.samplingPath = `WebGL2 ${sampled.diagnostics.path.toUpperCase()}`;
+    const grayBuffer = sampled.gray.buffer as ArrayBuffer;
+    const job: RasterWorkerGrayJob = {
+      type: "gray",
+      id,
+      buf: grayBuffer,
+      w: sampled.width,
+      h: sampled.height,
+      samplingMs: sampled.diagnostics.uploadMs + sampled.diagnostics.warpMs + sampled.diagnostics.readbackMs,
+      config: workerConfig(bootstrap),
+    };
+    this.busy = true;
+    this.worker.postMessage(job, [grayBuffer]);
+    return true;
   }
 
   submit(image: ImageData, id: number): boolean {
@@ -111,6 +196,9 @@ export class RasterReceiveClient {
       config: workerConfig(bootstrap),
     };
     this.busy = true;
+    this.samplingPath = this.samplingPath?.startsWith("CPU")
+      ? this.samplingPath
+      : "CPU RGBA";
     this.worker.postMessage(job, [image.data.buffer]);
     return true;
   }
@@ -119,19 +207,38 @@ export class RasterReceiveClient {
     this.destroyWorker();
     this.lockState.reset();
     this.laneSuccess = 0;
+    this.locatorRejected = 0;
     this.rsRejected = 0;
     this.phaseRejected = 0;
+    this.referenceRejected = 0;
+    this.envelopeRejected = 0;
     this.configRejected = 0;
     this.packetRejected = 0;
+    this.duplicateCandidates = 0;
+    this.replacedCandidates = 0;
+    this.trackingRuns = 0;
+    this.samplingPath = undefined;
+    this.metrics.reset();
     this.streamKey = undefined;
+  }
+
+  recordEffectiveBytes(bytes: number, now: number): void {
+    this.metrics.recordEffectiveBytes(bytes, now);
   }
 
   private handleResult(frame: RasterWorkerFrameResult): void {
     if (this.lockState.state === "QR_ACQUIRE") return;
     const now = performance.now();
     this.laneSuccess = frame.laneSuccess;
+    this.locatorRejected += frame.locatorRejected;
     this.rsRejected += frame.rsRejected;
     this.phaseRejected += frame.phaseRejected;
+    this.referenceRejected += frame.referenceRejected;
+    this.envelopeRejected += frame.envelopeRejected;
+    if (frame.duplicateCandidate) this.duplicateCandidates++;
+    if (frame.replacedCandidate) this.replacedCandidates++;
+    if (frame.trackingPerformed) this.trackingRuns++;
+    this.metrics.recordFrame(frame, now);
     let failure: RasterFailureKind | undefined;
     if (frame.configRejected) {
       this.configRejected += frame.configRejected;
@@ -155,7 +262,9 @@ export class RasterReceiveClient {
     this.worker?.terminate();
     this.worker = null;
     this.busy = false;
-    this.probeCounter = 0;
+    this.videoSampler?.dispose();
+    this.videoSampler = null;
+    this.quadrilateral = undefined;
   }
 }
 
